@@ -289,9 +289,9 @@ setx!!(ls::StaticLinearSystem{N, T, L}, x) where {N, T, L} = StaticLinearSystem{
     entries = [:(T(@inbounds H[$i, $j])) for j in 1:N for i in j:N]
     return :(@inline; SVector{$(length(entries)), T}($(entries...)))
 end
-statichessian(H::SHermitianCompact{N, T, L}, ::Type{SHermitianCompact{N, T, L}}) where {N, T, L} = H
-statichessian(H::AbstractMatrix, ::Type{SHermitianCompact{N, T, L}}) where {N, T, L} = SHermitianCompact{N, T, L}(lowertriangle(H, Val(N), T))
-setsystem(ls::StaticLinearSystem{N, T, L}, g, H) where {N, T, L} =
+@inline statichessian(H::SHermitianCompact{N, T, L}, ::Type{SHermitianCompact{N, T, L}}) where {N, T, L} = H
+@inline statichessian(H::AbstractMatrix, ::Type{SHermitianCompact{N, T, L}}) where {N, T, L} = SHermitianCompact{N, T, L}(lowertriangle(H, Val(N), T))
+@inline setsystem(ls::StaticLinearSystem{N, T, L}, g, H) where {N, T, L} =
     StaticLinearSystem{N, T, L}(statichessian(H, SHermitianCompact{N, T, L}), SVector{N, Float64}(g), ls.x, ls.lambda, ls.scaling, ls.scaled)
 
 # Copy structure for trial relinearization (LevMarDataTrial)
