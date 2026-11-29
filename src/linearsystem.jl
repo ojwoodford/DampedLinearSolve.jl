@@ -253,7 +253,19 @@ end
 dampen!(ls::AbstractLinearSystem, lambda::Real) = (ls.lambda = convert(eltype(getb(ls)), lambda); ls.scaling = nothing; ls)
 dampen!(ls::AbstractLinearSystem, lambda::Real, scaling) = (ls.lambda = convert(eltype(getb(ls)), lambda); ls.scaling = scaling; ls)
 
-# The static system implements the may-mutate forms of the contract (`!!`) only: each returns a new value.
+# The may-mutate forms of the contract (`!!`). Each returns the system (`solve!!` the system and the status), and the
+# caller uses what is returned. A system that is a mutable object implements the `!` forms: these generic methods call
+# them and return the same object, so every such system meets the `!!` forms with no method of its own. A system that
+# is an immutable value (the static Hessian system) implements the `!!` forms only, and returns a new value.
+zero!!(ls::AbstractLinearSystem) = (zero!(ls); ls)
+dampen!!(ls::AbstractLinearSystem, lambda::Real) = (dampen!(ls, lambda); ls)
+dampen!!(ls::AbstractLinearSystem, lambda::Real, scaling) = (dampen!(ls, lambda, scaling); ls)
+solve!!(ls::AbstractLinearSystem, linsolver) = (status = solve!(ls, linsolver); (ls, status))
+solve!!(ls::AbstractLinearSystem) = solve!!(ls, static(:auto))
+getdiag!!(d, ls::AbstractLinearSystem) = (getdiag!(d, ls); d)
+# Writes `x` into the system's solution (a step the caller formed, or the solution negated): in place, unless `x` is the
+# system's own storage already
+setx!!(ls::AbstractLinearSystem, x) = (x === getx(ls) || copyto!(getx(ls), x); ls)
 
 # The static system's `!!` forms
 zero!!(ls::StaticLinearSystem{N, T, L}) where {N, T, L} =

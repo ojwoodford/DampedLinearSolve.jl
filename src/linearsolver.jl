@@ -466,6 +466,7 @@ end
 
 # Method dispatch for a Symbol
 solve!(ls::AbstractLinearSystem, s::Symbol) = solve!(ls, static(s))
+solve!!(ls::AbstractLinearSystem, s::Symbol) = solve!!(ls, static(s))
 
 # Symmetric matrix inversion
 invsym(A::AbstractMatrix) = inv(bunchkaufman(A))

@@ -18,6 +18,12 @@ each rule.
 | [`solve!`](@ref) | Solves the damped system into `x`, leaving `A` and `b` as filled; returns a [`SolveStatus`](@ref). |
 | [`max_diag`](@ref), [`getdiag!`](@ref), [`quadform`](@ref), [`quadratic_model_change`](@ref), [`dampingfloor`](@ref), [`isfinitesystem`](@ref), [`systemeltype`](@ref) | Queries on the undamped system, and its element type. |
 | [`copy_structure`](@ref), [`sharex`](@ref) | A spare system of the same structure, and sharing `x` with another. |
+| [`zero!!`](@ref), [`dampen!!`](@ref), [`solve!!`](@ref), [`getdiag!!`](@ref), [`setx!!`](@ref) | The may-mutate forms: each returns the system (or `d`), which the caller uses. |
+
+A system is a mutable object or an immutable value. The functions above that change a system have a `!!` form, which
+returns the system: a mutable system is changed and returned (the generic methods call the `!` form), and a value
+system (the static Hessian system) is returned as a new value, its `!` forms not defined. A caller that uses the `!!`
+forms and what they return works with both.
 """
 AbstractLinearSystem
 
@@ -390,4 +396,49 @@ copy_structure
 `ls`, or a copy of it sharing its `A` and `b`, whose [`getx`](@ref) is `getx(from)`.
 """
 sharex
+
+"""
+    zero!!(ls) -> ls
+
+The may-mutate form of [`zero!`](@ref): returns the system prepared for a fresh fill. A mutable system is
+zeroed in place and returned; a value system is returned as a new value with `A` and `b` zero.
+"""
+zero!!
+
+"""
+    dampen!!(ls, λ) -> ls
+    dampen!!(ls, λ, s) -> ls
+
+The may-mutate form of [`dampen!`](@ref): returns the system with the damping `λI`, or `λ·Diagonal(s)`,
+recorded. A value system holds the scaling in a field of fixed type whichever form set it, so that the
+system's type does not change.
+"""
+dampen!!
+
+"""
+    solve!!(ls, linsolver = static(:auto)) -> (ls, status::SolveStatus)
+
+The may-mutate form of [`solve!`](@ref): returns the system holding the solution of the damped system in
+[`getx`](@ref), and the [`SolveStatus`](@ref). A mutable system is solved in place; a value system
+returns a new value, and after a `NotPositiveDefinite` solve the system as it was.
+"""
+solve!!
+
+"""
+    getdiag!!(d, ls) -> d
+
+The may-mutate form of [`getdiag!`](@ref): returns the diagonal of the undamped `A` (for a Jacobian
+system, the squared column norms of `J`), written into `d` when `d` can be written, or as a new
+`SVector` for a value system.
+"""
+getdiag!!
+
+"""
+    setx!!(ls, x) -> ls
+
+Returns the system with its solution [`getx`](@ref) set to `x`, for a caller that forms a step from
+the solution (negates it, say). A mutable system copies `x` into its storage, unless `x` is that storage
+already; a value system returns a new value.
+"""
+setx!!
 
