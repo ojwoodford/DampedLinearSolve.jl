@@ -165,7 +165,7 @@ end
     A_ = damped_static(A, lambda, scaling)
     cholfac = cholesky(Symmetric(A_); check=false)
     if issuccess(cholfac) && has_positive_pivots(cholfac)
-        return Success, SVector{N, Float64}(cholfac \ SVector{N, T}(b))
+        return Success, SVector{N, Float64}(@inline(cholfac \ SVector{N, T}(b)))
     end
     return NotPositiveDefinite, zero(SVector{N, Float64})
 end
@@ -179,7 +179,7 @@ end
     z = zero(SVector{N, Float64})
     cholfac = cholesky(Symmetric(A_); check=false)
     if issuccess(cholfac) && has_positive_pivots(cholfac)
-        return Success, SVector{N, Float64}(cholfac \ SVector{N, T}(b))
+        return Success, SVector{N, Float64}(@inline(cholfac \ SVector{N, T}(b)))
     end
     all(isfinite, A_) || return NotPositiveDefinite, z
     lufac = lu(A_; check=false)
