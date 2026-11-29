@@ -67,8 +67,8 @@ A linear system built from a Hessian prototype `H`, whose `A` is stored as `H` d
 without a prototype, a system of `n` variables: static (`StaticArrays`, stack allocated) when `n`
 is a `Static.StaticInt`, dense when it is an `Int`.
 
-- `H::MMatrix`: a static system that writes into `H`; any other `StaticMatrix`: a static system of
-  its own.
+- `H::StaticMatrix` (an `MMatrix` or an `SMatrix`): a static system, an immutable value of its own
+  (`H` is not written), filled by value ([`setsystem`](@ref)) and changed through the `!!` forms.
 - `H::Matrix`: a dense system that writes into `H`; any other `AbstractMatrix`: a dense system on a
   copy of the same element type.
 - `H::SparseMatrixCSC`: a sparse system that writes into `H`, or into a copy with explicit
@@ -201,8 +201,10 @@ validatelinsolver
 """
     getA(ls)
 
-The storage of the system's matrix `A`: a `Matrix`, an `MMatrix`, a `SparseMatrixCSC`, or a storage
-type of the system's own (for a Jacobian system, one holding `J` and `r`: see [`getJ`](@ref)).
+The storage of the system's matrix `A`: a `Matrix`, a `SparseMatrixCSC`, or a storage type of the
+system's own (for a Jacobian system, one holding `J` and `r`: see [`getJ`](@ref)). For a system filled by
+value ([`fillsbyvalue`](@ref)), the static Hessian system, it is the matrix as a value, an
+`SHermitianCompact` (its lower triangle), which is read, not written.
 """
 getA
 
@@ -217,7 +219,8 @@ getb
 """
     getx(ls) -> AbstractVector
 
-The vector [`solve!`](@ref) writes the solution into, of length `n`.
+The vector [`solve!`](@ref) writes the solution into, of length `n` (for a value system, the solution
+[`solve!!`](@ref) returned, an `SVector`).
 """
 getx
 
@@ -387,3 +390,4 @@ copy_structure
 `ls`, or a copy of it sharing its `A` and `b`, whose [`getx`](@ref) is `getx(from)`.
 """
 sharex
+
