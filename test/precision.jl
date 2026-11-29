@@ -9,7 +9,7 @@ sp_matrix(n) = (M = [sin(1.7 * (i + j) + 0.3 * i * j) for i in 1:n, j in 1:n]; M
 sp_rhs(n) = [cos(1.3 * i) for i in 1:n]
 sp_tol(A) = 8 * size(A, 1) * eps(Float32) * cond(A)
 sp_relerr(x, y) = norm(x - y) / norm(y)
-sp_allocs(ls, s) = (solve!(ls, s); @allocated solve!(ls, s))
+sp_allocs(ls, s) = (solve!!(ls, s); @allocated solve!!(ls, s))
 
 # The solvers that offer Float32 for each kind of Hessian system, on this Julia version
 const SP_SPARSE32 = Float32 <: SparseArrays.CHOLMOD.VTypes
@@ -21,11 +21,13 @@ sp_damped(A, λ, s) = A + λ * (isnothing(s) ? I : Diagonal(s))
 
 function sp_check_solves(ls, s, A64, b)
     for (λ, sc) in SP_DAMPINGS
-        dampen!(ls, λ, sc)
-        @test solve!(ls, s) == Success
+        ls = dampen!!(ls, λ, sc)
+        ls, status = solve!!(ls, s)
+        @test status == Success
         ref = sp_damped(A64, λ, sc) \ b
         @test sp_relerr(getx(ls), ref) <= sp_tol(sp_damped(A64, λ, sc))
     end
+    return ls
 end
 
 @testset "precision.jl: Hessian systems" begin
@@ -36,12 +38,13 @@ end
         for s in (:auto, :cholesky, :ldl, :qr)
             for H in (MMatrix{SP_N, SP_N}(A32), SMatrix{SP_N, SP_N}(A32))
                 ls = makehessiansystem(H, s)
-                @test ls isa DLS.StaticLinearSystem{SP_N, SP_N^2, Float32}
-                H isa MMatrix && @test getA(ls) === H
+                @test ls isa DLS.StaticLinearSystem{SP_N, Float32, DLS.trianglesize(SP_N)}
+                # a value of its own: an MMatrix prototype is not its storage
+                H isa MMatrix && @test getA(ls) !== H && getA(ls) isa SHermitianCompact{SP_N, Float32}
                 @test eltype(getA(ls)) === Float32 && eltype(getb(ls)) === Float64 && eltype(getx(ls)) === Float64
                 @test ls.lambda isa Float64
-                getA(ls) .= A32
-                getb(ls) .= b
+                ls = setsystem(ls, b, A32)
+                @test getA(ls) == A32 && getb(ls) == b
                 sp_check_solves(ls, static(s), A64, b)
                 @test sp_allocs(ls, static(s)) == 0
                 @test max_diag(ls) isa Float64 && max_diag(ls) == maximum(diag(A32))
@@ -50,7 +53,7 @@ end
         # copy_structure and sharex keep the element types
         ls = makehessiansystem(MMatrix{SP_N, SP_N}(A32), :auto)
         t = copy_structure(ls)
-        @test t isa DLS.StaticLinearSystem{SP_N, SP_N^2, Float32} && eltype(getb(t)) === Float64
+        @test t isa DLS.StaticLinearSystem{SP_N, Float32, DLS.trianglesize(SP_N)} && eltype(getb(t)) === Float64
         @test getx(sharex(makehessiansystem(MMatrix{SP_N, SP_N}(A32), :auto), ls)) === getx(ls)
     end
 
@@ -136,7 +139,7 @@ end
         @test err isa ArgumentError && occursin("does not offer Float32 for a dense Hessian system", err.msg)
         # The forms without a prototype stay Float64
         @test makehessiansystem(3, :auto) isa DLS.DenseLinearSystem{Float64}
-        @test makehessiansystem(static(3), :auto) isa DLS.StaticLinearSystem{3, 9, Float64}
+        @test makehessiansystem(static(3), :auto) isa DLS.StaticLinearSystem{3, Float64, 6}
     end
 end
 

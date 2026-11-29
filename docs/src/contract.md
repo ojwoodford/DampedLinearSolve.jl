@@ -56,16 +56,45 @@ The system applies the damping it is given; it never chooses it.
 
 Construction may allocate; nothing after it does (see [Allocation](#Allocation)).
 
+## Mutable systems and value systems
+
+A system is either a mutable object or an immutable value. Every function below that changes a system
+has a *may-mutate* form, spelled with `!!`, that returns the system, and a caller that uses the `!!` forms
+and what they return works with both:
+
+| `!` form | may-mutate form |
+|---|---|
+| `zero!(ls)` | `ls = zero!!(ls)` |
+| `dampen!(ls, λ)`, `dampen!(ls, λ, s)` | `ls = dampen!!(ls, λ)`, `ls = dampen!!(ls, λ, s)` |
+| `status = solve!(ls, linsolver)` | `ls, status = solve!!(ls, linsolver)` |
+| `getdiag!(d, ls)` | `d = getdiag!!(d, ls)` |
+| writing `getx(ls)` | `ls = setx!!(ls, x)` |
+| writing `getA(ls)` and `getb(ls)` | `ls = setsystem(ls, g, H)`, for a value system |
+
+- A **mutable system** (every dense, sparse and Jacobian system, and every system of another package) implements
+  the `!` forms. The generic `!!` methods call them and return the same object, so such a system needs no
+  method of its own for the `!!` forms.
+- A **value system**, the static Hessian system, implements the `!!` forms only, each returning a new value;
+  its `!` forms are not defined, so that a caller that ignores a return cannot silently keep a stale
+  system. A failed solve (`NotPositiveDefinite`) returns the system as it was.
+- `sharex` and `copy_structure` already return their result, and keep their names.
+
+Which kind a system is, and so how it is filled, is a property of its type: `fillsbyvalue(ls)` is `False()` for a
+system filled in place and `True()` for one filled by value.
+
 ## Filling
 
 - `getA(ls)`, `getb(ls)` and `getx(ls)` return the storage of `A`, `b` and `x`. `b` and `x` are
-  vectors of length `n`. `getA(ls)` is whatever the system stores `A` as: a `Matrix`, an `MMatrix`, a
-  `SparseMatrixCSC`, or a storage type of the system's own.
+  vectors of length `n`. `getA(ls)` is whatever the system stores `A` as: a `Matrix`, a
+  `SparseMatrixCSC`, or a storage type of the system's own. For a value system they are values:
+  `A` an `SHermitianCompact` (the lower triangle), `b` and `x` `SVector`s.
+- A value system is filled by `setsystem(ls, g, H)`, which returns the system holding `g` as `b` and `H`
+  (its lower triangle, rounded to the system's element type) as `A`, keeping its damping and `x`.
 - `zero!(ls)` prepares the system for a fresh fill, keeping its structure (pattern, workspaces). It
   zeroes `b` and any storage that is accumulated into (`A` of a Hessian system), and invalidates
   everything computed from the previous fill (a factorization, the column norms).
-- A Hessian system is filled by writing `getA(ls)` and `getb(ls)` (typically adding into them after
-  `zero!`).
+- A mutable Hessian system is filled by writing `getA(ls)` and `getb(ls)` (typically adding into them
+  after `zero!`).
 - A Jacobian system's storage `A = getA(ls)` holds `getJ(A)` and `getr(A)`, which are *set*, not
   accumulated: `zero!` does not zero them. After writing them, the caller calls
   `gradient!(getb(ls), A)`, which forms `b = Jᵀr` (and, for a sparse `J`, checks that its pattern is
@@ -211,7 +240,7 @@ accepted:
 
 | System (from) | `:auto` | `:cholesky` | `:ldl` | `:qr` | `:cg`, `:minres` (Krylov.jl) | `:lsmr` (Krylov.jl) | `:pardiso` (Pardiso.jl) |
 |---|---|---|---|---|---|---|---|
-| static (`MMatrix`, `StaticMatrix`, static `n`) | Cholesky | Cholesky | Cholesky, then LU (`Indefinite`) | LU | | | |
+| static, a value (`MMatrix`, `StaticMatrix`, static `n`) | Cholesky | Cholesky | Cholesky, then LU (`Indefinite`) | LU | | | |
 | dense (`Matrix`, `Int` `n`) | Cholesky | Cholesky | Bunch–Kaufman | pivoted QR of `A` | yes | | yes (copies to sparse per solve) |
 | sparse (`SparseMatrixCSC`) | LDLᵀ (LDLFactorizations) | CHOLMOD | LDLᵀ | sparse QR of `A` | yes, Jacobi preconditioned | | yes |
 | Jacobian, dense (`Matrix`, `Int` `m`) | QR of `J` | Cholesky of `JᵀJ`, formed once per linearization (BLAS `syrk`) | Bunch–Kaufman of `JᵀJ` | QR of `J` | | LSMR on `J` | |
@@ -230,9 +259,10 @@ another solver allocates its workspace.
 
 ## Checking an implementation
 
-`check_linear_system(make_ls; n, linsolvers)` builds systems with `make_ls`, fills them through the
-conformance hooks (`conformance_fill!`, `conformance_fillb!`, `conformance_matrix`,
-`conformance_traits`) and checks every rule on this page that can be checked from outside: solutions
+`check_linear_system(make_ls; n, linsolvers)` builds systems with `make_ls`, drives them through the
+`!!` forms, fills them by whichever filling their type states (in place through the conformance hooks
+`conformance_fill!` and `conformance_fillb!`, or by value through `setsystem`), reads them through
+`conformance_matrix` and `conformance_traits`, and checks every rule on this page that can be checked from outside: solutions
 against a dense reference, damping replaced and not accumulated, `A` and `b` untouched by a solve, the
 spare system independent, the queries, `zero!`, and indefinite matrices. It throws naming the first
 rule broken. A system of element type `T` is held to the same rules, with the tolerances on its solutions in
