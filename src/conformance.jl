@@ -124,22 +124,33 @@ end
 
 relerr(x, y) = norm(x - y) / max(norm(y), floatmin(Float64))
 
+# The system filled with the matrix `Q` and right-hand side `b`, by whichever filling its type states
+# (`fillsbyvalue`): in place through its storage, or by value through `setsystem`. Returns the system to use.
+conformance_fill(ls, Q, b) = conformance_fill(fillsbyvalue(ls), ls, Q, b)
+conformance_fill(::False, ls, Q, b) = (conformance_fill!(getA(ls), Q); conformance_fillb!(ls, b); ls)
+conformance_fill(::True, ls, Q, b) = setsystem(ls, b, Q)
+# The system with its matrix filled with `Q` (its `b` as it is), by the system's filling
+conformance_fillA(ls, Q) = conformance_fillA(fillsbyvalue(ls), ls, Q)
+conformance_fillA(::False, ls, Q) = (conformance_fill!(getA(ls), Q); ls)
+conformance_fillA(::True, ls, Q) = setsystem(ls, getb(ls), Q)
+# A vector of the type of `proto` (the gradient's or the step's) holding `v`
+conformance_like(proto, v) = conformance_like(ismutable(proto), proto, v)
+conformance_like(mutable::Bool, proto, v) = mutable ? (w = copy(proto); w .= v; w) : typeof(proto)(v)
+
 # A fresh system, filled with the matrix `Q` and right-hand side `b`
 function conformance_system(make_ls, s, Q, b)
     ls = applicable(make_ls, s) ? make_ls(s) : make_ls()
-    conformance_fill!(getA(ls), Q)
-    conformance_fillb!(ls, b)
-    return ls
+    return conformance_fill(ls, Q, b)
 end
 
 # Solve with the current damping and check the status and that A and b are untouched. `Qw` is
-# the matrix the storage held after it was filled.
-function conformance_solve!(ls, s, Qw, b, what)
-    status = solve!(ls, s)
+# the matrix the storage held after it was filled. Returns the system and a copy of its solution.
+function conformance_solve!!(ls, s, Qw, b, what)
+    ls, status = solve!!(ls, s)
     status == Success || conformance_error("solve! returns Success for a positive-definite system", s, "$what returned $status")
     conformance_matrix(getA(ls)) == Qw || conformance_error("solve! leaves A as it was written", s, what)
     getb(ls) == b || conformance_error("solve! leaves b as it was written", s, what)
-    return copy(getx(ls))
+    return ls, copy(getx(ls))
 end
 
 """
@@ -163,6 +174,11 @@ otherwise undamped use a damping of `0.25`. Solutions are compared with `rtol`; 
 value for iterative solvers. `rtol` and the round trip's `1e-10` are stated for a `Float64` system: a system
 of element type `T` ([`systemeltype`](@ref)) is held to them times `eps(T)/eps(Float64)`, and an exact
 storage's round trip gives the test matrix rounded to `T`.
+
+The systems are driven through the may-mutate forms ([`dampen!!`](@ref), [`solve!!`](@ref), [`zero!!`](@ref)),
+using what each returns, and filled by whichever filling their type states ([`fillsbyvalue`](@ref)): through the
+hooks above, or by [`setsystem`](@ref) for a value system. A mutable system meets the `!!` forms through its `!`
+forms; the rules below, stated in the `!` forms, apply to both.
 
 The rules, for each solver:
 - `getA`, `getb`, `getx` have dimension `n`.
@@ -210,7 +226,7 @@ function check_linear_system_solver(make_ls, n, s, rtol64)
     length(getb(ls)) == n || conformance_error("getb has length n", s, "got $(length(getb(ls))), n = $n")
     length(getx(ls)) == n || conformance_error("getx has length n", s, "got $(length(getx(ls))), n = $n")
     traits = conformance_traits(getA(ls))
-    conformance_fill!(getA(ls), conformance_symmetric(n))
+    ls = conformance_fillA(ls, conformance_symmetric(n))
     P = conformance_matrix(getA(ls))
     size(P) == (n, n) || conformance_error("getA is n×n", s, "got $(size(P)), n = $n")
     deficient = traits.maxrank < n
@@ -244,33 +260,37 @@ function check_linear_system_solver(make_ls, n, s, rtol64)
 
     # A singular A is not solved as definite
     if deficient
-        dampen!(ls, 0.0)
-        solve!(ls, s) == Success && conformance_error("an undamped solve of a singular A does not return Success", s,
+        ls = dampen!!(ls, 0.0)
+        ls, status = solve!!(ls, s)
+        status == Success && conformance_error("an undamped solve of a singular A does not return Success", s,
             "the storage holds rank at most $(traits.maxrank) < n = $n")
         conformance_matrix(getA(ls)) == Qw || conformance_error("solve! leaves A as it was written", s, "after an undamped solve of a singular A")
         getb(ls) == b || conformance_error("solve! leaves b as it was written", s, "after an undamped solve of a singular A")
     end
 
     # Undamped, then each kind of damping; then back to an earlier damping (no drift)
-    dampen!(ls, λ0)
-    x0 = conformance_solve!(ls, s, Qw, b, base)
+    ls = dampen!!(ls, λ0)
+    ls, x0 = conformance_solve!!(ls, s, Qw, b, base)
     relerr(x0, (Qw + λ0 * I) \ b) <= rtol || conformance_error("solve! solves A * x = b", s, "relative error $(relerr(x0, (Qw + λ0 * I) \ b))")
-    dampen!(ls, λ2, sc)
-    x2 = conformance_solve!(ls, s, Qw, b, "solve with dampen!(ls, λ, s)")
+    ls = dampen!!(ls, λ2, sc)
+    ls, x2 = conformance_solve!!(ls, s, Qw, b, "solve with dampen!(ls, λ, s)")
     relerr(x2, (Qw + λ2 * Diagonal(sc)) \ b) <= rtol ||
         conformance_error("dampen!(ls, λ, s) solves (A + λ Diagonal(s)) x = b", s, "relative error $(relerr(x2, (Qw + λ2 * Diagonal(sc)) \ b))")
-    dampen!(ls, λ1)
-    x1 = conformance_solve!(ls, s, Qw, b, "solve with dampen!(ls, λ)")
+    ls = dampen!!(ls, λ1)
+    ls, x1 = conformance_solve!!(ls, s, Qw, b, "solve with dampen!(ls, λ)")
     relerr(x1, (Qw + λ1 * I) \ b) <= rtol ||
         conformance_error("dampen!(ls, λ) solves (A + λI) x = b", s, "relative error $(relerr(x1, (Qw + λ1 * I) \ b)) (after dampen!(ls, λ, s): the scaling must not persist)")
-    dampen!(ls, λ2, sc)
-    conformance_solve!(ls, s, Qw, b, "second solve with dampen!(ls, λ, s)") == x2 ||
+    ls = dampen!!(ls, λ2, sc)
+    ls, xs = conformance_solve!!(ls, s, Qw, b, "second solve with dampen!(ls, λ, s)")
+    xs == x2 ||
         conformance_error("dampen! replaces the damping set before (no drift)", s, "returning to dampen!(ls, λ, s) gave a different x")
-    dampen!(ls, λ1)
-    conformance_solve!(ls, s, Qw, b, "second solve with dampen!(ls, λ)") == x1 ||
+    ls = dampen!!(ls, λ1)
+    ls, xs = conformance_solve!!(ls, s, Qw, b, "second solve with dampen!(ls, λ)")
+    xs == x1 ||
         conformance_error("dampen! replaces the damping set before (no drift)", s, "returning to dampen!(ls, λ) gave a different x")
-    dampen!(ls, λ0)
-    conformance_solve!(ls, s, Qw, b, "second $base") == x0 ||
+    ls = dampen!!(ls, λ0)
+    ls, xs = conformance_solve!!(ls, s, Qw, b, "second $base")
+    xs == x0 ||
         conformance_error("dampen! replaces the damping set before (no drift)", s, "returning to no damping gave a different x")
 
     # copy_structure: its own A and b
@@ -279,16 +299,17 @@ function check_linear_system_solver(make_ls, n, s, rtol64)
     getb(trial) !== getb(ls) || conformance_error("copy_structure gives its own b", s, "getb(trial) === getb(ls)")
     Q2 = deficient ? 2.0 * Q : Q + Diagonal(fill(1.5, n))
     b2 = deficient ? Q2 * conformance_vector(n, 0.7) : conformance_vector(n, 0.7)
-    conformance_fill!(getA(trial), Q2)
-    conformance_fillb!(trial, b2)
+    trial = conformance_fill(trial, Q2, b2)
     Q2w = conformance_matrix(getA(trial))
     conformance_matrix(getA(ls)) == Qw || conformance_error("copy_structure gives its own A", s, "filling the copy changed the original's A")
     getb(ls) == b || conformance_error("copy_structure gives its own b", s, "filling the copy changed the original's b")
-    dampen!(trial, λ0)
-    solve!(trial, s) == Success || conformance_error("solve! returns Success for a positive-definite system", s, "on the copy_structure copy")
+    trial = dampen!!(trial, λ0)
+    trial, status = solve!!(trial, s)
+    status == Success || conformance_error("solve! returns Success for a positive-definite system", s, "on the copy_structure copy")
     relerr(getx(trial), (Q2w + λ0 * I) \ b2) <= rtol || conformance_error("solve! solves A * x = b", s, "on the copy_structure copy")
     conformance_matrix(getA(ls)) == Qw || conformance_error("copy_structure gives its own A", s, "solving the copy changed the original's A")
-    conformance_solve!(ls, s, Qw, b, "solve after solving the copy") == x0 ||
+    ls, xs = conformance_solve!!(ls, s, Qw, b, "solve after solving the copy")
+    xs == x0 ||
         conformance_error("copy_structure shares nothing a solve corrupts", s, "solving the copy changed the original's next solution")
 
     # sharex, on a separate system (copy_structure may already share x with the original)
@@ -298,9 +319,9 @@ function check_linear_system_solver(make_ls, n, s, rtol64)
     getx(shared) === getx(ls) || conformance_error("sharex(trial, ls) aliases x", s, "getx(sharex(trial, ls)) !== getx(ls)")
 
     # Quadratic forms, with vectors of the types an optimizer passes (the gradient's and the step's)
-    v = copy(getb(ls)); v .= conformance_vector(n, 2.1)
+    v = conformance_like(getb(ls), conformance_vector(n, 2.1))
     isapprox(quadform(getA(ls), v), dot(v, Qw * v); rtol=1e-10) || conformance_error("quadform(getA(ls), v) == v' A v", s)
-    dx = copy(getx(ls)); dx .= conformance_vector(n, 2.1)
+    dx = conformance_like(getx(ls), conformance_vector(n, 2.1))
     isapprox(quadratic_model_change(ls, dx), 0.5 * dot(dx, Qw * dx) + dot(b, dx); rtol=1e-10) ||
         conformance_error("quadratic_model_change(ls, dx) == dx' A dx / 2 + b' dx", s)
 
@@ -309,10 +330,10 @@ function check_linear_system_solver(make_ls, n, s, rtol64)
     (fl isa Float64 && 0 < fl <= 1e-6) || conformance_error("dampingfloor is a relative damping in (0, 1e-6]", s, "got $fl")
     if !deficient
         λf = fl * maximum(abs, diag(Qw))
-        dampen!(ls, λf)
-        xf = conformance_solve!(ls, s, Qw, b, "solve damped at the floor")
+        ls = dampen!!(ls, λf)
+        ls, xf = conformance_solve!!(ls, s, Qw, b, "solve damped at the floor")
         relerr(xf, (Qw + λf * I) \ b) <= rtol || conformance_error("a definite A damped at dampingfloor solves", s, "relative error $(relerr(xf, (Qw + λf * I) \ b))")
-        dampen!(ls, λ0)
+        ls = dampen!!(ls, λ0)
     end
 
     # max_diag, including a NaN on the diagonal
@@ -324,24 +345,24 @@ function check_linear_system_solver(make_ls, n, s, rtol64)
 
     # zero!, then refill and solve
     accumulates = get(traits, :accumulates, true)
-    zero!(ls)
+    ls = zero!!(ls)
     !accumulates || all(iszero, conformance_matrix(getA(ls))) || conformance_error("zero! zeroes A", s)
     all(iszero, getb(ls)) || conformance_error("zero! zeroes b", s)
     if !accumulates
         # Storage that is set, not accumulated into, keeps its values through zero!: refill it
         # with a different matrix, whose solution a factorization kept from before zero! would miss
-        conformance_fill!(getA(ls), Q2)
-        conformance_fillb!(ls, b2)
+        ls = conformance_fill(ls, Q2, b2)
         Q2z = conformance_matrix(getA(ls))
-        dampen!(ls, λ0)
-        relerr(conformance_solve!(ls, s, Q2z, b2, "solve after zero! and refilling with another matrix"), (Q2z + λ0 * I) \ b2) <= rtol ||
+        ls = dampen!!(ls, λ0)
+        ls, xs = conformance_solve!!(ls, s, Q2z, b2, "solve after zero! and refilling with another matrix")
+        relerr(xs, (Q2z + λ0 * I) \ b2) <= rtol ||
             conformance_error("zero! invalidates what was computed from the old A", s, "after zero!, refilling with another matrix and solving gave the old matrix's solution")
-        zero!(ls)
+        ls = zero!!(ls)
     end
-    conformance_fill!(getA(ls), Q)
-    conformance_fillb!(ls, b)
-    dampen!(ls, λ0)
-    relerr(conformance_solve!(ls, s, Qw, b, "solve after zero! and refilling"), (Qw + λ0 * I) \ b) <= rtol ||
+    ls = conformance_fill(ls, Q, b)
+    ls = dampen!!(ls, λ0)
+    ls, xs = conformance_solve!!(ls, s, Qw, b, "solve after zero! and refilling")
+    relerr(xs, (Qw + λ0 * I) \ b) <= rtol ||
         conformance_error("solve! solves A * x = b", s, "after zero! and refilling")
 
     # Indefinite A: a negative first diagonal entry larger than its row, so nonsingular. Skipped
@@ -349,7 +370,7 @@ function check_linear_system_solver(make_ls, n, s, rtol64)
     if s in (:cholesky, :ldl) && traits.indefinite
         Qi = copy(Q); Qi[1, 1] = -Q[1, 1]
         lsi = conformance_system(make_ls, s, Qi, b)
-        status = solve!(lsi, s)
+        lsi, status = solve!!(lsi, s)
         s === :cholesky && status == Success && conformance_error("an indefinite A is not solved as positive definite by :cholesky", s)
         s === :ldl && status != Indefinite && conformance_error("an indefinite A gives Indefinite from :ldl", s, "got $status")
         conformance_matrix(getA(lsi)) == T.(Qi) || conformance_error("solve! leaves A as it was written", s, "after a solve of an indefinite A")
