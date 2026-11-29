@@ -267,6 +267,11 @@ getdiag!!(d, ls::AbstractLinearSystem) = (getdiag!(d, ls); d)
 # system's own storage already
 setx!!(ls::AbstractLinearSystem, x) = (x === getx(ls) || copyto!(getx(ls), x); ls)
 
+# Filling: in place, through the storage `getA` and `getb` (and `getJ`, `getr`), or by value, by `setsystem`. Which one
+# a system takes is a property of its type (rules.md 4, 5).
+fillsbyvalue(::AbstractLinearSystem) = False()
+fillsbyvalue(::StaticLinearSystem) = True()
+
 # The static system's `!!` forms
 zero!!(ls::StaticLinearSystem{N, T, L}) where {N, T, L} =
     StaticLinearSystem{N, T, L}(SHermitianCompact{N, T, L}(zero(SVector{L, T})), zero(SVector{N, Float64}), ls.x, ls.lambda, ls.scaling, ls.scaled)
@@ -277,6 +282,17 @@ dampen!!(ls::StaticLinearSystem{N, T, L}, lambda::Real, scaling) where {N, T, L}
     StaticLinearSystem{N, T, L}(ls.A, ls.b, ls.x, Float64(lambda), SVector{N, Float64}(scaling), true)
 getdiag!!(d, ls::StaticLinearSystem{N}) where N = SVector{N, Float64}(ntuple(i -> @inbounds(Float64(ls.A[i, i])), Val(N)))
 setx!!(ls::StaticLinearSystem{N, T, L}, x) where {N, T, L} = StaticLinearSystem{N, T, L}(ls.A, ls.b, SVector{N, Float64}(x), ls.lambda, ls.scaling, ls.scaled)
+
+# The lower triangle of `H` (column-major, as `SHermitianCompact` stores it), in `T`: each entry rounded once, as a
+# store into the system's storage rounds it
+@generated function lowertriangle(H::AbstractMatrix, ::Val{N}, ::Type{T}) where {N, T}
+    entries = [:(T(@inbounds H[$i, $j])) for j in 1:N for i in j:N]
+    return :(@inline; SVector{$(length(entries)), T}($(entries...)))
+end
+statichessian(H::SHermitianCompact{N, T, L}, ::Type{SHermitianCompact{N, T, L}}) where {N, T, L} = H
+statichessian(H::AbstractMatrix, ::Type{SHermitianCompact{N, T, L}}) where {N, T, L} = SHermitianCompact{N, T, L}(lowertriangle(H, Val(N), T))
+setsystem(ls::StaticLinearSystem{N, T, L}, g, H) where {N, T, L} =
+    StaticLinearSystem{N, T, L}(statichessian(H, SHermitianCompact{N, T, L}), SVector{N, Float64}(g), ls.x, ls.lambda, ls.scaling, ls.scaled)
 
 # Copy structure for trial relinearization (LevMarDataTrial)
 # The static system's copy is a value with `A` and `b` zero, and `x` and the damping of the original

@@ -19,6 +19,7 @@ each rule.
 | [`max_diag`](@ref), [`getdiag!`](@ref), [`quadform`](@ref), [`quadratic_model_change`](@ref), [`dampingfloor`](@ref), [`isfinitesystem`](@ref), [`systemeltype`](@ref) | Queries on the undamped system, and its element type. |
 | [`copy_structure`](@ref), [`sharex`](@ref) | A spare system of the same structure, and sharing `x` with another. |
 | [`zero!!`](@ref), [`dampen!!`](@ref), [`solve!!`](@ref), [`getdiag!!`](@ref), [`setx!!`](@ref) | The may-mutate forms: each returns the system (or `d`), which the caller uses. |
+| [`fillsbyvalue`](@ref), [`setsystem`](@ref) | Whether the system is filled by value, and the fill by value. |
 
 A system is a mutable object or an immutable value. The functions above that change a system have a `!!` form, which
 returns the system: a mutable system is changed and returned (the generic methods call the `!` form), and a value
@@ -442,3 +443,29 @@ already; a value system returns a new value.
 """
 setx!!
 
+"""
+    fillsbyvalue(ls) -> StaticBool
+
+How the system is filled, as a property of its type: `False()` for a system filled in place, through
+the storage [`getA`](@ref) and [`getb`](@ref) (and [`getJ`](@ref), [`getr`](@ref) for a Jacobian system),
+which every mutable system is; `True()` for a value system, the static Hessian system, which is filled
+by [`setsystem`](@ref).
+"""
+fillsbyvalue
+
+"""
+    setsystem(ls, g, H) -> ls
+
+The fill by value: returns the value system `ls` holding the gradient `g` as `b` and the Hessian `H`
+as `A` (its lower triangle, each entry rounded once to the system's element type), with the damping
+and `x` of `ls`. `H` is a static matrix (an `SMatrix`, an `MMatrix` or an `SHermitianCompact`) or any
+matrix of the system's size. Defined only for a system that [`fillsbyvalue`](@ref).
+
+# Example
+```julia
+ls = makehessiansystem(static(2), :auto)
+ls = setsystem(ls, SVector(4.0, 8.0), SMatrix{2, 2}(2.0, 0.0, 0.0, 4.0))
+ls, status = solve!!(ls, :auto)   # Success; getx(ls) == [2.0, 2.0]
+```
+"""
+setsystem
