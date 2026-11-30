@@ -38,6 +38,7 @@ include("precision.jl")
 include("conditioning.jl")
 
 # The contract, and the systems with a square Hessian: static, dense and sparse
+include("flag.jl")
 include("linearsystem.jl")
 include("linearsolver.jl")
 

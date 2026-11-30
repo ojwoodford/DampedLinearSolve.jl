@@ -24,7 +24,7 @@ struct StaticLinearSystem{N, T, L} <: AbstractLinearSystem
     x::SVector{N, Float64}
     lambda::Float64
     scaling::SVector{N, Float64}
-    scaled::Bool
+    scaled::WordFlag
 end
 trianglesize(N) = (N * (N + 1)) >> 1
 function StaticLinearSystem{N, T}() where {N, T}

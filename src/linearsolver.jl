@@ -203,7 +203,7 @@ end
 
 # The static system's solve: on failure the system is returned unchanged (its `x` as it was)
 @inline function solve!!(ls::StaticLinearSystem{N, T, L}, s::Union{StaticSymbol{:auto}, StaticSymbol{:cholesky}, StaticSymbol{:ldl}, StaticSymbol{:qr}}) where {N, T, L}
-    status, x = ls.scaled ? staticsolve(ls.A, ls.b, ls.lambda, ls.scaling, s) : staticsolve(ls.A, ls.b, ls.lambda, nothing, s)
+    status, x = isset(ls.scaled) ? staticsolve(ls.A, ls.b, ls.lambda, ls.scaling, s) : staticsolve(ls.A, ls.b, ls.lambda, nothing, s)
     status == NotPositiveDefinite && return ls, status
     return StaticLinearSystem{N, T, L}(ls.A, ls.b, x, ls.lambda, ls.scaling, ls.scaled), status
 end

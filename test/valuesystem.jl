@@ -40,6 +40,8 @@ vs_fill_solve_allocs(ls0, g, H, λ) = (vs_fill_solve(ls0, g, H, λ); @allocated 
         for ls0 in (makehessiansystem(static(3), :auto), makehessiansystem(zeros(MMatrix{3, 3}), :ldl), makehessiansystem(zeros(SMatrix{3, 3}), :qr))
             @test fillsbyvalue(ls0) === True()
             @test !ismutable(ls0) && isbits(ls0)
+            # no padding: its flag is a full word (Julia 1.13 copies a Bool's padding through memory at each rebuild)
+            @test sizeof(ls0) == sum(sizeof, fieldtypes(typeof(ls0)))
             ls = setsystem(ls0, g, H)
             @test ls isa typeof(ls0)
             @test getA(ls) == H && getA(ls) isa SHermitianCompact{3, Float64, 6} && getb(ls) == g && getb(ls) isa SVector{3, Float64}
@@ -55,7 +57,7 @@ vs_fill_solve_allocs(ls0, g, H, λ) = (vs_fill_solve(ls0, g, H, λ); @allocated 
                 l2 = dampen!!(ls, 0.25, sc)
                 l3 = dampen!!(ls, 0.25, nothing)
                 @test typeof(l1) === typeof(l2) === typeof(l3) === typeof(ls)
-                @test ls.lambda == 0 && l1.lambda == 0.5 && !l1.scaled && l2.scaled && l2.scaling == sc && l3 === dampen!!(ls, 0.25)
+                @test ls.lambda == 0 && l1.lambda == 0.5 && !DLS.isset(l1.scaled) && DLS.isset(l2.scaled) && l2.scaling == sc && l3 === dampen!!(ls, 0.25)
                 r1, st1 = solve!!(l1, s)
                 @test st1 == Success && getx(r1) ≈ (H + 0.5I) \ g && getx(r1) isa SVector{3, Float64} && getx(l1) == zeros(3)
                 r2, st2 = solve!!(l2, static(s))

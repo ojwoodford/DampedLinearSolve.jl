@@ -362,7 +362,7 @@ end
     # The convenience constructors of the static and dense systems
     ls_s = DLS.StaticLinearSystem{3}()
     @test ls_s isa DLS.StaticLinearSystem{3, Float64, 6}
-    @test ls_s.lambda == 0 && !ls_s.scaled
+    @test ls_s.lambda == 0 && !DampedLinearSolve.isset(ls_s.scaled)
     for ls_d in (DLS.DenseLinearSystem{Float64}(3), DLS.DenseLinearSystem(3))
         @test ls_d isa DLS.DenseLinearSystem{Float64, Nothing}
         @test size(getA(ls_d)) == (3, 3) && length(getb(ls_d)) == 3 && length(getx(ls_d)) == 3
