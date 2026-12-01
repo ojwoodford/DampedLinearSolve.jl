@@ -24,7 +24,8 @@ function quadform(A::Matrix, b::Vector)
     return total
 end
 
-function quadform(A::StaticArray, b::StaticArray)
+# Inlined, so that a static system and step stay in registers across the call (a static system is small)
+@inline function quadform(A::StaticArray, b::StaticArray)
     total = zero(eltype(b))
     @inbounds for i in eachindex(b)
         subtotal = zero(eltype(b))

@@ -1,6 +1,9 @@
 using DampedLinearSolve, SparseArrays, StaticArrays, LinearAlgebra, Test, Static
 using DampedLinearSolve: quadratic_model_change
 
+# A static system (a value) holding A and b
+staticls(A::AbstractMatrix, b) = setsystem(DampedLinearSolve.StaticLinearSystem{size(A, 1)}(), b, A)
+
 @testset "linearsolve.jl" begin
     # 1. Symmetric positive definite system
     A_mat = randn(5, 5)
@@ -18,8 +21,8 @@ using DampedLinearSolve: quadratic_model_change
 
     # StaticLinearSystem
     for solver in (:auto, :cholesky, :ldl, :qr)
-        ls = DampedLinearSolve.StaticLinearSystem{5, 25, Float64}(MMatrix{5, 5}(A_spd), MVector{5}(b_vec), zeros(MVector{5, Float64}))
-        status = DampedLinearSolve.solve!(ls, static(solver))
+        ls = staticls(A_spd, b_vec)
+        ls, status = DampedLinearSolve.solve!!(ls, static(solver))
         @test status == DampedLinearSolve.Success
         @test isapprox(ls.x, x_true; rtol=1e-8)
     end
@@ -54,8 +57,8 @@ using DampedLinearSolve: quadratic_model_change
     @test status_dense_chol == DampedLinearSolve.NotPositiveDefinite
 
     # Cholesky on Static with indefinite system fails cleanly without fallback
-    ls_static_chol = DampedLinearSolve.StaticLinearSystem{5, 25, Float64}(MMatrix{5, 5}(A_indef), MVector{5}(b_indef), zeros(MVector{5, Float64}))
-    status_static_chol = DampedLinearSolve.solve!(ls_static_chol, static(:cholesky))
+    ls_static_chol = staticls(A_indef, b_indef)
+    ls_static_chol, status_static_chol = DampedLinearSolve.solve!!(ls_static_chol, static(:cholesky))
     @test status_static_chol == DampedLinearSolve.NotPositiveDefinite
 
     # QR on Dense
@@ -121,9 +124,9 @@ using DampedLinearSolve: quadratic_model_change
     @test isapprox(ls_d.x, x_damped_true; rtol=1e-8)
     @test ls_d.A == A_spd # base matrix never mutated!
 
-    ls_s = DampedLinearSolve.StaticLinearSystem{5, 25, Float64}(MMatrix{5, 5}(A_spd), MVector{5}(b_vec), zeros(MVector{5, Float64}))
-    DampedLinearSolve.dampen!(ls_s, 3.0)
-    DampedLinearSolve.solve!(ls_s, static(:cholesky))
+    ls_s = staticls(A_spd, b_vec)
+    ls_s = DampedLinearSolve.dampen!!(ls_s, 3.0)
+    ls_s, _ = DampedLinearSolve.solve!!(ls_s, static(:cholesky))
     @test isapprox(ls_s.x, x_damped_true; rtol=1e-8)
     @test Matrix(ls_s.A) == A_spd # base matrix never mutated!
 
@@ -160,15 +163,17 @@ using DampedLinearSolve: quadratic_model_change
     end
 
     # M2: static :ldl solves an indefinite system and reports it, like dense and sparse :ldl
-    ls_static_ldl = DampedLinearSolve.StaticLinearSystem{5, 25, Float64}(MMatrix{5, 5}(A_indef), MVector{5}(b_indef), zeros(MVector{5, Float64}))
-    @test DampedLinearSolve.solve!(ls_static_ldl, static(:ldl)) == DampedLinearSolve.Indefinite
+    ls_static_ldl, st = DampedLinearSolve.solve!!(staticls(A_indef, b_indef), static(:ldl))
+    @test st == DampedLinearSolve.Indefinite
     @test isapprox(ls_static_ldl.x, x_true; rtol=1e-8)
-    ls_static_ldl_pd = DampedLinearSolve.StaticLinearSystem{5, 25, Float64}(MMatrix{5, 5}(A_spd), MVector{5}(b_vec), zeros(MVector{5, Float64}))
-    @test DampedLinearSolve.solve!(ls_static_ldl_pd, static(:ldl)) == DampedLinearSolve.Success
+    ls_static_ldl_pd, st = DampedLinearSolve.solve!!(staticls(A_spd, b_vec), static(:ldl))
+    @test st == DampedLinearSolve.Success
     @test isapprox(ls_static_ldl_pd.x, x_true; rtol=1e-8)
-    ls_static_sing = DampedLinearSolve.StaticLinearSystem{2, 4, Float64}(MMatrix{2, 2}([1.0 1.0; 1.0 1.0]), MVector(1.0, 0.0), zeros(MVector{2, Float64}))
-    @test DampedLinearSolve.solve!(ls_static_sing, static(:ldl)) == DampedLinearSolve.NotPositiveDefinite
-    static_ldl_allocs(ls) = @allocated DampedLinearSolve.solve!(ls, static(:ldl))
+    ls_static_sing = staticls([1.0 1.0; 1.0 1.0], [1.0, 0.0])
+    @test last(DampedLinearSolve.solve!!(ls_static_sing, static(:ldl))) == DampedLinearSolve.NotPositiveDefinite
+    # a failed solve returns the system as it was
+    @test first(DampedLinearSolve.solve!!(ls_static_sing, static(:ldl))) === ls_static_sing
+    static_ldl_allocs(ls) = @allocated DampedLinearSolve.solve!!(ls, static(:ldl))
     static_ldl_allocs(ls_static_ldl)
     @test static_ldl_allocs(ls_static_ldl) == 0
 
@@ -181,8 +186,8 @@ using DampedLinearSolve: quadratic_model_change
         ls_s = DampedLinearSolve.makehessiansystem(sparse(A_sc), static(:ldl))
         ls_s.b .= b_sc
         @test DampedLinearSolve.solve!(ls_s, static(:ldl)) == DampedLinearSolve.Indefinite
-        ls_st = DampedLinearSolve.StaticLinearSystem{5, 25, Float64}(MMatrix{5, 5}(A_sc), MVector{5}(b_sc), zeros(MVector{5, Float64}))
-        @test DampedLinearSolve.solve!(ls_st, static(:ldl)) == DampedLinearSolve.Indefinite
+        ls_st = staticls(A_sc, b_sc)
+        @test last(DampedLinearSolve.solve!!(ls_st, static(:ldl))) == DampedLinearSolve.Indefinite
         # and a positive definite matrix at the same scale is not flagged
         ls_p = DampedLinearSolve.DenseLinearSystem{Float64}(scale .* A_spd, scale .* b_vec, zeros(5))
         @test DampedLinearSolve.solve!(ls_p, static(:ldl)) == DampedLinearSolve.Success
@@ -268,7 +273,9 @@ function as4_system(storage, A, s)
     else
         ls = DampedLinearSolve.makehessiansystem(sparse(ones(4, 4)), s)
     end
-    if storage === :sparse
+    if storage === :static
+        return setsystem(ls, b, A)
+    elseif storage === :sparse
         ls.A.nzval .= vec(A)
         ls.diag_cache .= diag(A)
     else
@@ -283,8 +290,8 @@ as4_ok(st, x) = st != DampedLinearSolve.Success || all(isfinite, x)
     for storage in (:static, :dense, :sparse), s in (:auto, :cholesky, :ldl, :qr), kind in (:nan_diag, :nan_off, :inf_diag, :singular), lambda in (0.0, 1e-3)
         @testset "$storage, $s, $kind, λ = $lambda" begin
             ls = as4_system(storage, as4_matrix(kind), s)
-            DampedLinearSolve.dampen!(ls, lambda)
-            st = DampedLinearSolve.solve!(ls, static(s))   # does not throw
+            ls = DampedLinearSolve.dampen!!(ls, lambda)
+            ls, st = DampedLinearSolve.solve!!(ls, static(s))   # does not throw
             @test as4_ok(st, DampedLinearSolve.getx(ls))
             @test DampedLinearSolve.isfinitesystem(ls) == !(kind in (:nan_diag, :nan_off, :inf_diag))
             # A finite, positive definite matrix still solves
@@ -354,8 +361,8 @@ end
 
     # The convenience constructors of the static and dense systems
     ls_s = DLS.StaticLinearSystem{3}()
-    @test ls_s isa DLS.StaticLinearSystem{3, 9, Float64}
-    @test ls_s.lambda == 0 && ls_s.scaling === nothing
+    @test ls_s isa DLS.StaticLinearSystem{3, Float64, 6}
+    @test ls_s.lambda == 0 && !DampedLinearSolve.isset(ls_s.scaled)
     for ls_d in (DLS.DenseLinearSystem{Float64}(3), DLS.DenseLinearSystem(3))
         @test ls_d isa DLS.DenseLinearSystem{Float64, Nothing}
         @test size(getA(ls_d)) == (3, 3) && length(getb(ls_d)) == 3 && length(getx(ls_d)) == 3
@@ -376,7 +383,7 @@ end
 
     # makehessiansystem from an immutable static matrix, a non-Matrix dense matrix, and a size
     ls_s = makehessiansystem(SMatrix{2, 2}(4.0, 1.0, 1.0, 3.0), :auto)
-    @test ls_s isa DLS.StaticLinearSystem{2, 4, Float64}
+    @test ls_s isa DLS.StaticLinearSystem{2, Float64, 3}
     for H in (Symmetric([4.0 1.0; 1.0 3.0]),)
         ls_h = makehessiansystem(H, :ldl)
         @test ls_h isa DLS.DenseLinearSystem{Float64, DLS.DenseLDLWorkspace{Float64}}
@@ -393,12 +400,14 @@ end
         @test size(getA(ls_n)) == (4, 4)
     end
 
-    # Damping applied through the system, for the static and dense systems
-    for ls_k in (makehessiansystem(MMatrix{2, 2}(4.0, 1.0, 1.0, 3.0), :auto), makehessiansystem([4.0 1.0; 1.0 3.0], :auto))
-        DLS.uniformscaling!(ls_k, 2.0)
-        @test getA(ls_k) == [6.0 1.0; 1.0 5.0]
-        DLS.damp_marquardt!(ls_k, [1.0, 2.0], 0.5)
-        @test getA(ls_k) == [6.5 1.0; 1.0 6.0]
+    # Damping applied to the storage, for static storage (the static system is a value, damped inside its solve, so
+    # its storage helpers are checked on an MMatrix) and through the dense system
+    for ls_k in (MMatrix{2, 2}(4.0, 1.0, 1.0, 3.0), makehessiansystem([4.0 1.0; 1.0 3.0], :auto))
+        A_k = ls_k isa MMatrix ? ls_k : getA(ls_k)
+        DLS.uniformscaling!(ls_k isa MMatrix ? A_k : ls_k, 2.0)
+        @test A_k == [6.0 1.0; 1.0 5.0]
+        DLS.damp_marquardt!(ls_k isa MMatrix ? A_k : ls_k, [1.0, 2.0], 0.5)
+        @test A_k == [6.5 1.0; 1.0 6.0]
     end
 
     # The structure key of a Hessian prototype is its type and size
@@ -409,9 +418,13 @@ end
 
     # The diagonal of A, of the static, dense and sparse systems
     H = [4.0 1.0 0.0; 1.0 3.0 1.0; 0.0 1.0 2.0]
-    for ls_g in (makehessiansystem(MMatrix{3, 3}(H), :auto), makehessiansystem(copy(H), :auto), makehessiansystem(sparse(H), :auto))
+    for ls_g in (setsystem(makehessiansystem(MMatrix{3, 3}(H), :auto), zeros(3), H), makehessiansystem(copy(H), :auto), makehessiansystem(sparse(H), :auto))
         d = zeros(3)
         @test getdiag!(d, ls_g) === d
         @test d == [4.0, 3.0, 2.0]
+        # the may-mutate form: into d for a mutable system, a new value for the static one
+        d2 = zeros(3)
+        @test getdiag!!(d2, ls_g) == [4.0, 3.0, 2.0]
+        @test (getdiag!!(d2, ls_g) === d2) == !(ls_g isa DLS.StaticLinearSystem)
     end
 end

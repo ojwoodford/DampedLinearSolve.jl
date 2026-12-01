@@ -145,60 +145,67 @@ end
 # Linear solve dispatching on solver symbol: :auto, :cholesky, :ldl, :qr
 solve!(ls) = solve!(ls, static(:auto))
 
-# StaticLinearSystem: A_ is the damped matrix in `T`; the damping is formed in Float64 and narrowed once
-@inline function damped_static(ls::StaticLinearSystem{N, N2, T}) where {N, N2, T}
-    A_ = SMatrix(ls.A)
-    if ls.lambda > 0
-        if isnothing(ls.scaling)
-            A_ = A_ + convert(T, ls.lambda) * I
+# The static system's solve, a function of values: `staticsolve(A, b, λ, scaling, linsolver) -> (status, x)`, `A` the
+# static matrix, `b` the right-hand side, `scaling` the Marquardt scaling or `nothing`. `x` is in Float64, and is
+# meaningful only when the status is not NotPositiveDefinite. The system's `solve!!` calls it. A_ is the damped matrix in
+# `T`; the damping is formed in Float64 and narrowed once.
+@inline function damped_static(A::StaticMatrix{N, N, T}, lambda, scaling) where {N, T}
+    A_ = SMatrix{N, N, T}(A)
+    if lambda > 0
+        if isnothing(scaling)
+            A_ = A_ + convert(T, lambda) * I
         else
-            A_ = A_ + Diagonal(SVector{N, T}(ls.lambda .* ls.scaling))
+            A_ = A_ + Diagonal(SVector{N, T}(lambda .* scaling))
         end
     end
     return A_
 end
-@inline static_rhs(ls::StaticLinearSystem{N, N2, T}) where {N, N2, T} = SVector{N, T}(ls.b)
 
-function solve!(ls::StaticLinearSystem, ::Union{StaticSymbol{:auto}, StaticSymbol{:cholesky}})
-    A_ = damped_static(ls)
+@inline function staticsolve(A::StaticMatrix{N, N, T}, b, lambda, scaling, ::Union{StaticSymbol{:auto}, StaticSymbol{:cholesky}}) where {N, T}
+    A_ = damped_static(A, lambda, scaling)
     cholfac = cholesky(Symmetric(A_); check=false)
     if issuccess(cholfac) && has_positive_pivots(cholfac)
-        ls.x .= cholfac \ static_rhs(ls)
-        return Success
+        return Success, SVector{N, Float64}(@inline(cholfac \ SVector{N, T}(b)))
     end
-    return NotPositiveDefinite
+    return NotPositiveDefinite, zero(SVector{N, Float64})
 end
 
 # Static `:ldl`: Cholesky when positive definite, otherwise LU (StaticArrays has no
 # Bunch-Kaufman, and its `eigen` allocates above 3x3). Once Cholesky has failed, a nonsingular
 # symmetric matrix has a negative eigenvalue, so the solve is reported as `Indefinite`, as the
 # dense and sparse `:ldl` do.
-function solve!(ls::StaticLinearSystem, ::StaticSymbol{:ldl})
-    A_ = damped_static(ls)
+@inline function staticsolve(A::StaticMatrix{N, N, T}, b, lambda, scaling, ::StaticSymbol{:ldl}) where {N, T}
+    A_ = damped_static(A, lambda, scaling)
+    z = zero(SVector{N, Float64})
     cholfac = cholesky(Symmetric(A_); check=false)
     if issuccess(cholfac) && has_positive_pivots(cholfac)
-        ls.x .= cholfac \ static_rhs(ls)
-        return Success
+        return Success, SVector{N, Float64}(@inline(cholfac \ SVector{N, T}(b)))
     end
-    all(isfinite, A_) || return NotPositiveDefinite
+    all(isfinite, A_) || return NotPositiveDefinite, z
     lufac = lu(A_; check=false)
-    issuccess(lufac) || return NotPositiveDefinite
-    x_ = lufac \ static_rhs(ls)
-    all(isfinite, x_) || return NotPositiveDefinite
-    ls.x .= x_
-    return Indefinite
+    issuccess(lufac) || return NotPositiveDefinite, z
+    x_ = lufac \ SVector{N, T}(b)
+    all(isfinite, x_) || return NotPositiveDefinite, z
+    return Indefinite, SVector{N, Float64}(x_)
 end
 
 # Static `:qr` uses LU: StaticArrays has no pivoted QR. A singular or non-finite matrix is a failed
 # solve, not an exception.
-function solve!(ls::StaticLinearSystem, ::StaticSymbol{:qr})
-    A_ = damped_static(ls)
+@inline function staticsolve(A::StaticMatrix{N, N, T}, b, lambda, scaling, ::StaticSymbol{:qr}) where {N, T}
+    A_ = damped_static(A, lambda, scaling)
+    z = zero(SVector{N, Float64})
     lufac = lu(A_; check=false)
-    issuccess(lufac) || return NotPositiveDefinite
-    x_ = lufac \ static_rhs(ls)
-    all(isfinite, x_) || return NotPositiveDefinite
-    ls.x .= x_
-    return Success
+    issuccess(lufac) || return NotPositiveDefinite, z
+    x_ = lufac \ SVector{N, T}(b)
+    all(isfinite, x_) || return NotPositiveDefinite, z
+    return Success, SVector{N, Float64}(x_)
+end
+
+# The static system's solve: on failure the system is returned unchanged (its `x` as it was)
+@inline function solve!!(ls::StaticLinearSystem{N, T, L}, s::Union{StaticSymbol{:auto}, StaticSymbol{:cholesky}, StaticSymbol{:ldl}, StaticSymbol{:qr}}) where {N, T, L}
+    status, x = isset(ls.scaled) ? staticsolve(ls.A, ls.b, ls.lambda, ls.scaling, s) : staticsolve(ls.A, ls.b, ls.lambda, nothing, s)
+    status == NotPositiveDefinite && return ls, status
+    return StaticLinearSystem{N, T, L}(ls.A, ls.b, x, ls.lambda, ls.scaling, ls.scaled), status
 end
 
 # DenseLinearSystem. `prepare_dense!` writes the conditioned, damped matrix S(A + λD)S into `A_scratch` and the
@@ -459,6 +466,7 @@ end
 
 # Method dispatch for a Symbol
 solve!(ls::AbstractLinearSystem, s::Symbol) = solve!(ls, static(s))
+solve!!(ls::AbstractLinearSystem, s::Symbol) = solve!!(ls, static(s))
 
 # Symmetric matrix inversion
 invsym(A::AbstractMatrix) = inv(bunchkaufman(A))

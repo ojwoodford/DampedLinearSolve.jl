@@ -58,6 +58,18 @@ isfinitesystem
 systemeltype
 ```
 
+## The may-mutate forms, and filling by value
+
+```@docs
+zero!!
+dampen!!
+solve!!
+getdiag!!
+setx!!
+fillsbyvalue
+setsystem
+```
+
 ## The spare system
 
 ```@docs
