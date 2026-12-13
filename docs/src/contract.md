@@ -171,7 +171,7 @@ do: there is no silent substitution, `:auto` included. Checked by building and s
 |---|---|---|
 | static | `:auto`, `:cholesky`, `:ldl`, `:qr` (StaticArrays) | |
 | dense | `:auto`, `:cholesky`, `:ldl`, `:qr` (LAPACK); `:cg`, `:minres` (Krylov.jl) | `:pardiso` |
-| sparse | `:auto`, `:ldl` (LDLFactorizations); `:cholesky` (CHOLMOD) from SparseArrays 1.13, which factorizes single precision; `:cg`, `:minres` | `:cholesky` on SparseArrays 1.10 (which converts to `Float64`); `:qr` (SPQR converts to `Float64` on both); `:pardiso` |
+| sparse | `:auto` (LDLFactorizations, or CHOLMOD from SparseArrays 1.13), `:ldl` (LDLFactorizations); `:cholesky` (CHOLMOD) from SparseArrays 1.13, which factorizes single precision; `:cg`, `:minres` | `:cholesky` on SparseArrays 1.10 (which converts to `Float64`); `:qr` (SPQR converts to `Float64` on both); `:pardiso` |
 | Jacobian, dense | `:auto`, `:qr` (LAPACK QR), `:cholesky`, `:ldl` (BLAS `syrk`, LAPACK); `:lsmr` | |
 | Jacobian, static | `:auto`, `:qr` | |
 | Jacobian, sparse | `:lsmr` | `:auto`, `:qr` (SPQR) |
@@ -242,7 +242,7 @@ accepted:
 |---|---|---|---|---|---|---|---|
 | static, a value (`MMatrix`, `StaticMatrix`, static `n`) | Cholesky | Cholesky | Cholesky, then LU (`Indefinite`) | LU | | | |
 | dense (`Matrix`, `Int` `n`) | Cholesky | Cholesky | Bunch–Kaufman | pivoted QR of `A` | yes | | yes (copies to sparse per solve) |
-| sparse (`SparseMatrixCSC`) | LDLᵀ (LDLFactorizations) | CHOLMOD | LDLᵀ | sparse QR of `A` | yes, Jacobi preconditioned | | yes |
+| sparse (`SparseMatrixCSC`) | CHOLMOD (LDLᵀ for `Float32` where CHOLMOD is `Float64` only) | CHOLMOD | LDLᵀ | sparse QR of `A` | yes, Jacobi preconditioned | | yes |
 | Jacobian, dense (`Matrix`, `Int` `m`) | QR of `J` | Cholesky of `JᵀJ`, formed once per linearization (BLAS `syrk`) | Bunch–Kaufman of `JᵀJ` | QR of `J` | | LSMR on `J` | |
 | Jacobian, static (static `n`, `m·n ≤ 48`, a QR solver) | QR of `J` | | | QR of `J` | | | |
 | Jacobian, sparse (`SparseMatrixCSC`) | SPQR of `J` | | | SPQR of `J` | | LSMR on `J` | |

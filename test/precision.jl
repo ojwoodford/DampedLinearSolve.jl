@@ -100,14 +100,16 @@ end
             @test ls isa DLS.SparseLinearSystem{Float32}
             @test eltype(getA(ls)) === Float32 && eltype(ls.rhs) === Float32 && eltype(ls.sol) === Float32
             @test eltype(getb(ls)) === Float64 && eltype(getx(ls)) === Float64 && ls.lambda isa Float64
-            s in (:auto, :ldl) && @test ls.solver_ws isa DLS.LDLFactorizations.LDLFactorization{Float32}
-            s === :cholesky && @test ls.solver_ws isa SparseArrays.CHOLMOD.Factor{Float32}
+            # :auto is CHOLMOD where it factorizes Float32 (SparseArrays 1.13), LDLᵀ otherwise
+            cholmod = s === :cholesky || (s === :auto && SP_SPARSE32)
+            cholmod || @test ls.solver_ws isa DLS.LDLFactorizations.LDLFactorization{Float32}
+            cholmod && @test ls.solver_ws isa SparseArrays.CHOLMOD.Factor{Float32}
             getb(ls) .= b
             A0 = copy(nonzeros(getA(ls)))
             sp_check_solves(ls, static(s), A64, b)
             @test nonzeros(getA(ls)) == A0   # the damping is restored exactly
             # LDLᵀ allocates nothing; CHOLMOD and sparse QR allocate inside SuiteSparse (rules.md 21)
-            s in (:auto, :ldl) && @test sp_allocs(ls, static(s)) == 0
+            cholmod || @test sp_allocs(ls, static(s)) == 0
             @test max_diag(ls) isa Float64
             @test quadform(getA(ls), b) ≈ dot(b, Float64.(A32) * b) rtol = 1e-12
             t = copy_structure(ls)
