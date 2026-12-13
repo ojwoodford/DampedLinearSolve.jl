@@ -379,7 +379,16 @@ end
     A_sp = sparse([4.0 1.0; 1.0 3.0])
     @test DLS.makesparsews(A_sp, static(:not_a_solver)) === nothing
     @test DLS.makesparsews(A_sp, :qr) === nothing
-    @test DLS.makesparsews(A_sp, :auto) isa DLS.LDLFactorizations.LDLFactorization
+    # :auto is CHOLMOD in Float64 (the sparse counterpart of the dense and static :auto), and solves as :cholesky does
+    @test DLS.makesparsews(A_sp, :auto) isa SparseArrays.CHOLMOD.Factor{Float64}
+    @test DLS.makesparsews(A_sp, :ldl) isa DLS.LDLFactorizations.LDLFactorization
+    ls_a, ls_c = makehessiansystem(copy(A_sp), :auto), makehessiansystem(copy(A_sp), :cholesky)
+    getb(ls_a) .= [1.0, 2.0]; getb(ls_c) .= [1.0, 2.0]
+    @test solve!(ls_a, :auto) == solve!(ls_c, :cholesky) == Success && getx(ls_a) == getx(ls_c)
+    # An indefinite matrix is NotPositiveDefinite from :auto, as from the dense :auto; :ldl reports it Indefinite
+    A_in = sparse([1.0 2.0; 2.0 1.0])
+    @test solve!(makehessiansystem(copy(A_in), :auto), :auto) == NotPositiveDefinite
+    @test solve!(makehessiansystem(copy(A_in), :ldl), :ldl) == Indefinite
 
     # makehessiansystem from an immutable static matrix, a non-Matrix dense matrix, and a size
     ls_s = makehessiansystem(SMatrix{2, 2}(4.0, 1.0, 1.0, 3.0), :auto)

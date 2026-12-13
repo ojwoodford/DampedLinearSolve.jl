@@ -54,7 +54,7 @@ end
         ls_wrong = DampedLinearSolve.makehessiansystem(copy(A_spd), static(:auto))
         ls_wrong.b .= b_vec
         @test_throws ArgumentError DampedLinearSolve.solve!(ls_wrong, static(solver))
-        mismatch_message(ls_wrong, solver, ":auto or :ldl")
+        mismatch_message(ls_wrong, solver, ":auto or :cholesky")
         ls_right = DampedLinearSolve.makehessiansystem(copy(A_spd), static(solver))
         ls_right.b .= b_vec
         @test DampedLinearSolve.solve!(ls_right, static(solver)) == Success
@@ -62,7 +62,7 @@ end
     end
     # P2b: each workspace type names the solver it was built for
     for (built, asked, text) in ((:cg, :minres, ":cg"), (:minres, :cg, ":minres"),
-                                 (:cholesky, :cg, ":cholesky"), (:qr, :minres, ":qr"))
+                                 (:cholesky, :cg, ":auto or :cholesky"), (:ldl, :minres, ":auto or :ldl"), (:qr, :minres, ":qr"))
         ls_other = DampedLinearSolve.makehessiansystem(copy(A_spd), static(built))
         mismatch_message(ls_other, asked, text)
     end
@@ -145,7 +145,7 @@ end
         end
         ls_wrong = DampedLinearSolve.makehessiansystem(copy(A_spd), static(:auto))
         @test_throws ArgumentError DampedLinearSolve.solve!(ls_wrong, static(:pardiso))
-        mismatch_message(ls_wrong, :pardiso, ":auto or :ldl")
+        mismatch_message(ls_wrong, :pardiso, ":auto or :cholesky")
         mismatch_message(ls, :cg, ":pardiso")
         # B8: damping changes values only, so the analysed pattern is reused
         dampen!(ls, 2.0)

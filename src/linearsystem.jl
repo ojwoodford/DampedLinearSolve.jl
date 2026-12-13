@@ -163,7 +163,13 @@ function ensure_diag_and_inds(A::SparseMatrixCSC{T, Ti}) where {T, Ti}
     return new_A, new_diag_inds
 end
 
-makesparsews(A, ::Union{StaticSymbol{:auto}, StaticSymbol{:ldl}}) = LDLFactorizations.ldl_analyze(A)
+# `:auto` is CHOLMOD where it factorizes the element type (Float64, and Float32 from SparseArrays 1.13: CHOLMOD_SINGLE),
+# as the dense and static `:auto` are Cholesky; otherwise LDLᵀ (LDLFactorizations), which is generic. CHOLMOD is
+# supernodal and threaded through BLAS, which LDLFactorizations is not: on a reduced camera system a quarter full it
+# factorizes 12 to 30 times faster.
+makesparsews(A::SparseMatrixCSC{T}, ::StaticSymbol{:auto}) where T =
+    offers_eltype(T, :sparse, static(:cholesky)) ? makesparsews(A, static(:cholesky)) : makesparsews(A, static(:ldl))
+makesparsews(A, ::StaticSymbol{:ldl}) = LDLFactorizations.ldl_analyze(A)
 makesparsews(A, ::StaticSymbol{:cholesky}) = SparseArrays.cholesky(Symmetric(A, :U); check=false)
 makesparsews(A, ::StaticSymbol{:qr}) = nothing
 makesparsews(A, ::StaticSymbol{S}) where S = nothing

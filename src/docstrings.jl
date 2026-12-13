@@ -299,7 +299,8 @@ Solves the damped system `(A + λD) x = b` into [`getx`](@ref)`(ls)` with the so
 `A` and `b` are left exactly as they were filled, whether the solve succeeds or fails.
 
 # Solvers
-- `:auto` (Cholesky for a static or dense `A`, LDLᵀ for a sparse one, QR of `J` for a Jacobian system),
+- `:auto` (Cholesky for a static, dense or sparse `A`, CHOLMOD for a sparse one where it has the element type and
+  LDLᵀ otherwise; QR of `J` for a Jacobian system),
   `:cholesky`, `:ldl` (Bunch–Kaufman for a dense `A`, LDLᵀ for a sparse one) and `:qr`.
 - With Krylov.jl loaded: `:cg` and `:minres` (dense and sparse `A`; Jacobi preconditioned on a sparse
   `A` whenever the damped diagonal is positive) and `:lsmr` (a Jacobian system, on `J`).

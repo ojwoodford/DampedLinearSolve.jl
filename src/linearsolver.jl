@@ -2,7 +2,7 @@
 # the error raised when `solve!` is asked for another solver. Extensions add methods for their
 # workspace types.
 builtfor(::LDLFactorizations.LDLFactorization) = ":auto or :ldl"
-builtfor(::SparseArrays.CHOLMOD.Factor) = ":cholesky"
+builtfor(::SparseArrays.CHOLMOD.Factor) = ":auto or :cholesky"
 builtfor(::Nothing) = ":qr"
 builtfor(ws) = "an unknown solver (workspace type $(typeof(ws)))"
 
@@ -428,7 +428,12 @@ function finish_sparse!(ls::SparseLinearSystem, y::AbstractVector)
     return all(isfinite, ls.x)
 end
 
-function solve!(ls::SparseLinearSystem, ::Union{StaticSymbol{:auto}, StaticSymbol{:ldl}})
+# `:auto` solves by the factorization its workspace was built for (`makesparsews`)
+solve!(ls::SparseLinearSystem, ::StaticSymbol{:auto}) = solve!(ls, autosolver(ls.solver_ws))
+autosolver(::LDLFactorizations.LDLFactorization) = static(:ldl)
+autosolver(::SparseArrays.CHOLMOD.Factor) = static(:cholesky)
+
+function solve!(ls::SparseLinearSystem, ::StaticSymbol{:ldl})
     prepare_sparse!(ls)
     F = ldl_factorize!(ls.Aw, ls.solver_ws)
     if LDLFactorizations.factorized(F)

@@ -9,6 +9,9 @@ cd_jacobian(m, n) = [sin(0.9 * i + 1.1 * j + 0.2 * i * j) + (i == j ? 2.0 : 0.0)
 cd_relerr(x, y) = norm(x - y) / norm(y)
 cd_relcomp(x, y) = maximum(abs.(x .- y) ./ abs.(y))
 cd_allocs(ls, s) = (solve!(ls, s); @allocated solve!(ls, s))
+# A sparse system solved by CHOLMOD (:cholesky, and :auto where CHOLMOD has the element type), which allocates inside
+# SuiteSparse (rules.md 21)
+cd_cholmod(ls) = ls isa DLS.SparseLinearSystem && ls.solver_ws isa SparseArrays.CHOLMOD.Factor
 cd_swing!(ls, s, λa, λb) = (dampen!(ls, λa); solve!(ls, s); dampen!(ls, λb); solve!(ls, s))
 cd_swingallocs(ls, s, λa, λb) = (cd_swing!(ls, s, λa, λb); @allocated cd_swing!(ls, s, λa, λb))
 cd_fillj!(ls, J, r) = (getJ(getA(ls)) .= J; getr(getA(ls)) .= r; gradient!(getb(ls), getA(ls)); markstale!(getA(ls)); ls)
@@ -66,8 +69,8 @@ const CD_DAMPINGS = ((0.0, nothing), (0.37, nothing), (2.9, [1.0 + i / CD_N for 
             dampen!(on, 2.9, CD_DAMPINGS[3][2]); solve!(on, s)
             dampen!(on, 0.37); solve!(on, s)
             @test getx(on) == x1
-            # Nothing allocates (sparse :qr and CHOLMOD allocate inside SuiteSparse; dense :qr inside LinearAlgebra)
-            (s in (:auto, :ldl) || (s === :cholesky && getA(on) isa Matrix)) && @test cd_allocs(on, static(s)) == 0
+            # Nothing allocates (sparse :qr and CHOLMOD, sparse :auto included, allocate inside SuiteSparse; dense :qr inside LinearAlgebra)
+            (s in (:auto, :ldl) || (s === :cholesky && getA(on) isa Matrix)) && !cd_cholmod(on) && @test cd_allocs(on, static(s)) == 0
         end
         for (make, s) in cd_jacobian_cases(T)
             on, off = DLS.jacobiansystem(make(J64), CD_N, s, true), DLS.jacobiansystem(make(J64), CD_N, s, false)
@@ -203,7 +206,7 @@ const CD_DAMPINGS = ((0.0, nothing), (0.37, nothing), (2.9, [1.0 + i / CD_N for 
                 dampen!(ls, 1e20 * λ0)
                 @test solve!(ls, s) in (Success, Indefinite) && all(isfinite, getx(ls))
             end
-            (s in (:auto, :ldl) || (s === :cholesky && getA(ls) isa Matrix)) && @test cd_allocs(ls, static(s)) == 0
+            (s in (:auto, :ldl) || (s === :cholesky && getA(ls) isa Matrix)) && !cd_cholmod(ls) && @test cd_allocs(ls, static(s)) == 0
         end
         for (make, s) in cd_jacobian_cases(T)
             ls = makejacobiansystem(make(Jz), CD_N, s)
@@ -274,7 +277,7 @@ const CD_DAMPINGS = ((0.0, nothing), (0.37, nothing), (2.9, [1.0 + i / CD_N for 
                 @test getA(ls).ws.nfactor == 1 && getA(ls).ws.nrescale == 2
             end
             # Nothing allocates, recomputing included
-            if !(s === :qr && !isjac) && !(s === :cholesky && !(P isa Matrix)) && !(P isa SparseMatrixCSC && isjac)
+            if !(s === :qr && !isjac) && !cd_cholmod(ls) && !(P isa SparseMatrixCSC && isjac)
                 λa, λb, ss = far(ls), nearly(ls), static(s)
                 @test cd_swingallocs(ls, ss, λa, λb) == 0
             end

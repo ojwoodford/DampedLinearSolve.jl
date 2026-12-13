@@ -9,7 +9,7 @@ name is available, and [`checklinsolver`](@ref) throws, naming the package to lo
 |---|---|---|---|---|
 | static (`MMatrix`, `StaticMatrix`, a `StaticInt` size) | Cholesky | Cholesky | Cholesky, then LU (`Indefinite`) | LU |
 | dense (`Matrix`, an `Int` size) | Cholesky | Cholesky | Bunch–Kaufman (LAPACK `sytrf`, preallocated) | column-pivoted QR of `A` |
-| sparse (`SparseMatrixCSC`) | LDLᵀ (LDLFactorizations, analysed once) | CHOLMOD (analysed once) | LDLᵀ | sparse QR of `A` |
+| sparse (`SparseMatrixCSC`) | CHOLMOD (analysed once); LDLᵀ for `Float32` where CHOLMOD is `Float64` only | CHOLMOD (analysed once) | LDLᵀ (LDLFactorizations, analysed once) | sparse QR of `A` |
 | Jacobian, dense (`Matrix`, an integer `m`) | QR of `[J r]`, then of `[R; √λ D^½]` | Cholesky of `JᵀJ`, formed once per linearization (BLAS `syrk`) | Bunch–Kaufman of `JᵀJ` | as `:auto` |
 | Jacobian, static (a `StaticInt` `n`, `m·n ≤ 48`) | QR of `[J r]`, then of `[R; √λ D^½]` | | | as `:auto` |
 | Jacobian, sparse (`SparseMatrixCSC`) | SPQR of `[J; √λ D^½]` (analysed once) | | | as `:auto` |
@@ -22,10 +22,11 @@ numeric factorization per solve) and dense ones through a sparse copy.
 
 ## How `:auto` chooses
 
-`:auto` depends only on the storage: Cholesky for a static or dense `A`, where a dense factorization
-of a positive-definite matrix is the cheapest; LDLᵀ for a sparse `A`, which also reports an
-indefinite matrix; and QR of `J` for a Jacobian system, which works with the condition number of `J`
-rather than of `JᵀJ`.
+`:auto` depends only on the storage: Cholesky for a static, dense or sparse `A`, the cheapest
+factorization of a positive-definite matrix (CHOLMOD for a sparse one, which is supernodal and uses
+threaded BLAS; LDLᵀ for a `Float32` one where this SparseArrays's CHOLMOD is `Float64` only); and QR of `J` for a Jacobian system, which works with the condition number of `J`
+rather than of `JᵀJ`. An indefinite `A` fails a Cholesky factorization (`NotPositiveDefinite`);
+choose `:ldl` to have it solved and reported as `Indefinite`.
 
 `:auto` never chooses the normal equations of a dense Jacobian system (`:cholesky`, `:ldl`): choose
 them for a well-conditioned `J` with `m` well above `n`, where forming `JᵀJ` (about `mn²/2`
