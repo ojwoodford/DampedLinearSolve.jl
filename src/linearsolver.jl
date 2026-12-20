@@ -113,9 +113,13 @@ function is_indefinite(F::LDLFactorizations.LDLFactorization, rtol::Float64=inde
     return minpivot < -rtol * maxabs
 end
 
+# `getfield`, not `C.factors`: where the factorization's type is not fully inferred (StaticArrays' on Julia 1.10),
+# `getproperty(::Cholesky, ::Symbol)` is compiled with all its branches, including `UpperTriangular(::Any)`, which is
+# invalidated whenever a package (ChainRulesCore) adds a method to `UpperTriangular`
 @inline function has_positive_pivots(C::Cholesky)
-    @inbounds for i in 1:size(C.factors, 1)
-        if !(C.factors[i, i] > 0)
+    F = getfield(C, :factors)
+    @inbounds for i in 1:size(F, 1)
+        if !(F[i, i] > 0)
             return false
         end
     end
