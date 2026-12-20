@@ -1,6 +1,10 @@
+# Over `axes(a, 1)`, not `eachindex(a, b)`: where the vectors' types are not inferred (an optimizer's prediction of the
+# change in cost, compiled for an abstract system), `eachindex` was compiled through `IndexStyle(::AbstractVector)`,
+# invalidated by every package that adds an array type with its own `IndexStyle` (ImageMorphology, under VGO)
 function fast_dot(a::AbstractVector, b::AbstractVector)
+    axes(a, 1) == axes(b, 1) || throw(DimensionMismatch("vectors have axes $(axes(a, 1)) and $(axes(b, 1))"))
     total = zero(promote_type(eltype(a), eltype(b)))
-    @inbounds @fastmath @simd for i in eachindex(a, b)
+    @inbounds @fastmath @simd for i in axes(a, 1)
         total += a[i] * b[i]
     end   # COV_EXCL_LINE: the end of an @simd loop; Julia 1.10 counts it, but never runs it
     return total
