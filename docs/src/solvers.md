@@ -20,9 +20,10 @@ sparse `A` whenever the damped diagonal is positive; CG reports nonpositive curv
 Pardiso.jl loaded and a Pardiso library available, `:pardiso` solves sparse systems (analysis once,
 numeric factorization per solve) and dense ones through a sparse copy.
 
-A static system built with `makehessiansystem(H, linsolver; keepfactor = static(true))` reuses the Cholesky
-factor of its undamped `A` until `A` is replaced, under `:auto`, `:cholesky` and, for a positive-definite `A`,
-`:ldl`. `:qr` factorizes at every solve, as does any solver when the system is damped.
+A system built with `makehessiansystem(H, linsolver; keepfactor = static(true))` reuses the factorization of its
+undamped `A` until `A` is replaced, under `:auto`, `:cholesky` and `:ldl` (for a static system, under `:ldl` only for a
+positive-definite `A`). `:qr` factorizes at every solve, as does any solver when the system is damped; the iterative
+solvers and `:pardiso` keep nothing either.
 
 ## How `:auto` chooses
 

@@ -136,9 +136,6 @@ vs_gradient_solve_allocs(ls0, g) = (vs_gradient_solve(ls0, g); @allocated vs_gra
             @test vs_fill_solve_allocs(kept0, SVector{3}(g), SMatrix{3, 3}(H), 0.0) == 0
             @test vs_gradient_solve_allocs(k1, SVector{3}(g)) == 0
         end
-        for (H_, l) in ((zeros(3, 3), :auto), (sparse(1.0I, 3, 3), :auto), (3, :auto))
-            @test_throws ArgumentError makehessiansystem(H_, l; keepfactor = static(true))
-        end
         # Float32: the matrix rounded once into the system's element type
         ls32 = makehessiansystem(zeros(MMatrix{3, 3, Float32}), :auto)
         H1 = H .+ 1e-9

@@ -100,6 +100,7 @@ checker_message(make_ls; kwargs...) = try check_linear_system(make_ls; kwargs...
             # also without the preallocated :ldl workspace
             @test check_linear_system(() -> DLS.DenseLinearSystem{Float64}(zeros(n, n), zeros(n), zeros(n)); n, linsolvers=solvers) === nothing
             @test DLS.makehessiansystem(zeros(n, n), :auto) isa DLS.DenseLinearSystem
+            @test check_linear_system(s -> DLS.makehessiansystem(zeros(n, n), s; keepfactor=static(true)); n, linsolvers=solvers) === nothing
         end
     end
 
@@ -113,6 +114,7 @@ checker_message(make_ls; kwargs...) = try check_linear_system(make_ls; kwargs...
         @test check_linear_system(s -> DLS.makehessiansystem(copy(missing_diag), s); n, linsolvers=solvers) === nothing
         @test check_linear_system(s -> DLS.makehessiansystem(SparseMatrixCSC{Float64, Int32}(pattern), s); n, linsolvers=solvers) === nothing
         @test DLS.makehessiansystem(copy(pattern), :auto) isa DLS.SparseLinearSystem
+        @test check_linear_system(s -> DLS.makehessiansystem(copy(pattern), s; keepfactor=static(true)); n, linsolvers=solvers) === nothing
     end
 
     @testset "Krylov solvers" begin

@@ -242,11 +242,7 @@ function prepare_dense!(ls::DenseLinearSystem{T}) where T
     lambda, scaling = ls.lambda, ls.scaling
     if ls.condition
         s = ls.cs
-        if ls.scalevalid && scale_drifted(j -> Float64(A[j, j]), s, lambda, scaling, T)
-            Threads.atomic_add!(RESCALES, 1)
-            ls.scalevalid = false
-        end
-        ls.scalevalid || dense_scale!(ls)
+        refreshscale!(ls)
         conditioned_dense!(ls)
         @inbounds for i in 1:n
             ls.rhs[i] = s[i] * ls.b[i]
@@ -262,6 +258,16 @@ function prepare_dense!(ls::DenseLinearSystem{T}) where T
         end
         copyto!(ls.rhs, ls.b)
     end
+    return ls
+end
+# Makes `cs` the scale to solve with at the current damping: the stored one, unless there is none or it has drifted
+function refreshscale!(ls::DenseLinearSystem{T}) where T
+    A = ls.A
+    if ls.scalevalid && scale_drifted(j -> Float64(A[j, j]), ls.cs, ls.lambda, ls.scaling, T)
+        Threads.atomic_add!(RESCALES, 1)
+        ls.scalevalid = false
+    end
+    ls.scalevalid || dense_scale!(ls)
     return ls
 end
 # The scale of the fill at the current damping (decision 13)
@@ -289,12 +295,37 @@ function conditioned_dense!(ls::DenseLinearSystem{T}) where T
     end
     return ls
 end
+# The kept factor (`KeptFactorization`): an undamped solve uses it, `rhs` being formed with the scale it was computed
+# with, or computes and keeps it, by the operations of a solve without one, so with the same bits. A damped solve neither
+# uses nor touches it, and an undamped factorization that fails is not kept, so it fails again at each solve.
+@inline usesfactor(::Nothing, ls) = false
+@inline usesfactor(k::KeptFactorization, ls) = k.valid && !(ls.lambda > 0)
+@inline keepsfactor(::Nothing, ls) = false
+@inline keepsfactor(::KeptFactorization, ls) = !(ls.lambda > 0)
+function setfactor!(k::KeptFactorization, ls, status::SolveStatus)
+    ls.condition && copyto!(k.cs, ls.cs)
+    k.status = status
+    k.valid = true
+    return nothing
+end
+# The system's own scale is kept up as a solve without the factor would, so that later damped solves are the same too
+function keptrhs!(ls, k::KeptFactorization)
+    if ls.condition
+        refreshscale!(ls)
+        @inbounds for i in eachindex(ls.b)
+            ls.rhs[i] = k.cs[i] * ls.b[i]
+        end
+    else
+        copyto!(ls.rhs, ls.b)
+    end
+    return ls.rhs
+end
 # x from the solved `rhs`; a non-finite solution is a failed solve (whether a NaN fails a factorization
 # depends on the LAPACK)
-function finish_dense!(ls)
+function finish_dense!(ls, s = ls.cs)
     if ls.condition
         @inbounds for i in eachindex(ls.x)
-            ls.x[i] = ls.cs[i] * ls.rhs[i]
+            ls.x[i] = s[i] * ls.rhs[i]
         end
     else
         copyto!(ls.x, ls.rhs)
@@ -303,9 +334,18 @@ function finish_dense!(ls)
 end
 
 function solve!(ls::DenseLinearSystem, ::Union{StaticSymbol{:auto}, StaticSymbol{:cholesky}})
+    k = ls.factor
+    if usesfactor(k, ls)
+        ldiv!(Cholesky(k.ws.factors, 'U', 0), keptrhs!(ls, k))
+        return finish_dense!(ls, k.cs) ? Success : NotPositiveDefinite
+    end
     prepare_dense!(ls)
     cholfac = cholesky!(Symmetric(ls.A_scratch); check=false)
     if issuccess(cholfac)
+        if keepsfactor(k, ls)
+            copyto!(k.ws.factors, ls.A_scratch)
+            setfactor!(k, ls, Success)
+        end
         ldiv!(cholfac, ls.rhs)
         return finish_dense!(ls) ? Success : NotPositiveDefinite
     end
@@ -358,11 +398,22 @@ for (T, sytrf) in ((Float64, :dsytrf_), (Float32, :ssytrf_))
 end
 
 function solve!(ls::DenseLinearSystem{T, DenseLDLWorkspace{T}}, ::StaticSymbol{:ldl}) where T
+    k = ls.factor
+    if usesfactor(k, ls)
+        LinearAlgebra.LAPACK.sytrs!('U', k.ws.factors, k.ws.ipiv, keptrhs!(ls, k))
+        return finish_dense!(ls, k.cs) ? k.status : NotPositiveDefinite
+    end
     prepare_dense!(ls)
     sytrf_ws!(ls.A_scratch, ls.solver_ws) == 0 || return NotPositiveDefinite
     LinearAlgebra.LAPACK.sytrs!('U', ls.A_scratch, ls.solver_ws.ipiv, ls.rhs)
     finish_dense!(ls) || return NotPositiveDefinite
-    return is_indefinite_packed(ls.A_scratch, ls.solver_ws.ipiv, 'U') ? Indefinite : Success
+    status = is_indefinite_packed(ls.A_scratch, ls.solver_ws.ipiv, 'U') ? Indefinite : Success
+    if keepsfactor(k, ls)
+        copyto!(k.ws.factors, ls.A_scratch)
+        copyto!(k.ws.ipiv, ls.solver_ws.ipiv)
+        setfactor!(k, ls, status)
+    end
+    return status
 end
 
 # Without a preallocated workspace (a system not built by `makehessiansystem`)
@@ -396,11 +447,7 @@ function prepare_sparse!(ls::SparseLinearSystem{T}) where T
     lambda, scaling = ls.lambda, ls.scaling
     if ls.condition
         s = ls.cs
-        if ls.scalevalid && scale_drifted(j -> Float64(nzv[ls.diag_inds[j]]), s, lambda, scaling, T)
-            Threads.atomic_add!(RESCALES, 1)
-            ls.scalevalid = false
-        end
-        ls.scalevalid || sparse_scale!(ls)
+        refreshscale!(ls)
         conditioned_sparse!(ls)
         @inbounds for i in 1:n
             ls.rhs[i] = s[i] * ls.b[i]
@@ -414,6 +461,15 @@ function prepare_sparse!(ls::SparseLinearSystem{T}) where T
         end
         copyto!(ls.rhs, ls.b)
     end
+    return ls
+end
+function refreshscale!(ls::SparseLinearSystem{T}) where T
+    nzv = nonzeros(ls.A)
+    if ls.scalevalid && scale_drifted(j -> Float64(nzv[ls.diag_inds[j]]), ls.cs, ls.lambda, ls.scaling, T)
+        Threads.atomic_add!(RESCALES, 1)
+        ls.scalevalid = false
+    end
+    ls.scalevalid || sparse_scale!(ls)
     return ls
 end
 function sparse_scale!(ls::SparseLinearSystem{T}) where T
@@ -441,10 +497,10 @@ function conditioned_sparse!(ls::SparseLinearSystem{T}) where T
     end
     return ls
 end
-function finish_sparse!(ls::SparseLinearSystem, y::AbstractVector)
+function finish_sparse!(ls::SparseLinearSystem, y::AbstractVector, s = ls.cs)
     if ls.condition
         @inbounds for i in eachindex(ls.x)
-            ls.x[i] = ls.cs[i] * y[i]
+            ls.x[i] = s[i] * y[i]
         end
     else
         copyto!(ls.x, y)
@@ -457,16 +513,24 @@ solve!(ls::SparseLinearSystem, ::StaticSymbol{:auto}) = solve!(ls, autosolver(ls
 autosolver(::LDLFactorizations.LDLFactorization) = static(:ldl)
 autosolver(::SparseArrays.CHOLMOD.Factor) = static(:cholesky)
 
+# A system that keeps its factor factorizes its undamped `A` in the kept factor's own workspace
+@inline undampedws(::Nothing, ls) = ls.solver_ws
+@inline undampedws(k::KeptFactorization, ls) = ls.lambda > 0 ? ls.solver_ws : k.ws
+
 function solve!(ls::SparseLinearSystem, ::StaticSymbol{:ldl})
+    k = ls.factor
+    if usesfactor(k, ls)
+        ldiv!(k.ws, keptrhs!(ls, k))
+        return finish_sparse!(ls, ls.rhs, k.cs) ? k.status : NotPositiveDefinite
+    end
     prepare_sparse!(ls)
-    F = ldl_factorize!(ls.Aw, ls.solver_ws)
+    F = ldl_factorize!(ls.Aw, undampedws(k, ls))
     if LDLFactorizations.factorized(F)
         ldiv!(F, ls.rhs)
         finish_sparse!(ls, ls.rhs) || return NotPositiveDefinite
-        if is_indefinite(F)
-            return Indefinite
-        end
-        return Success
+        status = is_indefinite(F) ? Indefinite : Success
+        keepsfactor(k, ls) && setfactor!(k, ls, status)
+        return status
     end
     return NotPositiveDefinite
 end
@@ -474,17 +538,26 @@ end
 # The damping is on the diagonal of `Aw`, for uniform damping too: λS² is not uniform, so CHOLMOD's `shift` does not
 # apply to a conditioned system, and one route serves both
 function solve!(ls::SparseLinearSystem, ::StaticSymbol{:cholesky})
+    k = ls.factor
+    if usesfactor(k, ls)
+        keptrhs!(ls, k)
+        return finish_sparse!(ls, cholmodsolve!(ls, k.ws), k.cs) ? Success : NotPositiveDefinite
+    end
     prepare_sparse!(ls)
-    cholfac = cholesky!(ls.solver_ws, Symmetric(ls.Aw, :U); check=false)
+    cholfac = cholesky!(undampedws(k, ls), Symmetric(ls.Aw, :U); check=false)
     if issuccess(cholfac)
-        @static if VERSION >= v"1.12.0-"   # COV_EXCL_LINE: Julia 1.10 counts this line, but it runs at macro expansion
-            ldiv!(ls.sol, cholfac, ls.rhs)   # in place; this method first appears in Julia 1.12
-        else
-            ls.sol .= cholfac \ ls.rhs
-        end
-        return finish_sparse!(ls, ls.sol) ? Success : NotPositiveDefinite
+        keepsfactor(k, ls) && setfactor!(k, ls, Success)
+        return finish_sparse!(ls, cholmodsolve!(ls, cholfac)) ? Success : NotPositiveDefinite
     end
     return NotPositiveDefinite
+end
+function cholmodsolve!(ls::SparseLinearSystem, cholfac)
+    @static if VERSION >= v"1.12.0-"   # COV_EXCL_LINE: Julia 1.10 counts this line, but it runs at macro expansion
+        ldiv!(ls.sol, cholfac, ls.rhs)   # in place; this method first appears in Julia 1.12
+    else
+        ls.sol .= cholfac \ ls.rhs
+    end
+    return ls.sol
 end
 
 function solve!(ls::SparseLinearSystem, ::StaticSymbol{:qr})

@@ -87,11 +87,14 @@ type is an `ArgumentError`, as is a `linsolver` that does not offer `Float32` fo
 (see the contract's "Precision"). Without a prototype the system is `Float64`. The dense and sparse
 systems are conditioned inside the solve (the contract's "Conditioning"); the static system is not.
 
-`keepfactor = static(true)`, for a static system only (an `ArgumentError` otherwise), builds one that keeps the
-Cholesky factor of its undamped `A` from the first undamped solve and reuses it in the later ones, until `A` is
-replaced: for a caller that solves one matrix with several right-hand sides ([`setgradient`](@ref)). The solutions are the
-same, bit for bit. A damped solve factorizes as usual and leaves the kept factor alone. `:auto`, `:cholesky` and `:ldl`
-(where the matrix is positive definite) use it; `:qr` factorizes every time.
+`keepfactor = static(true)` builds a system that keeps the factorization of its undamped `A` from the first undamped
+solve and reuses it in the later ones, until `A` is replaced: for a caller that solves one matrix with several
+right-hand sides ([`setgradient`](@ref) for a static system; for a dense or sparse one, writing `getb(ls)` without
+calling `zero!`, which begins a new `A`). The solutions are those of a
+system newly filled with `A` and the right-hand side, bit for bit. A damped solve factorizes as usual and
+leaves the kept factor alone. `:auto`, `:cholesky` and `:ldl` (for a static system, where the matrix is positive
+definite) use it; `:qr`, the iterative solvers and `:pardiso` keep nothing. A dense or sparse system holds the factor in
+storage of its own, beside that of a damped solve.
 
 A package that implements the contract adds methods for its own prototypes. `linsolver` (a
 `Symbol` or a `StaticSymbol`) is used to preallocate the solver's workspace, and the system must be
