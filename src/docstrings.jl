@@ -19,7 +19,7 @@ each rule.
 | [`max_diag`](@ref), [`getdiag!`](@ref), [`quadform`](@ref), [`quadratic_model_change`](@ref), [`dampingfloor`](@ref), [`isfinitesystem`](@ref), [`systemeltype`](@ref) | Queries on the undamped system, and its element type. |
 | [`copy_structure`](@ref), [`sharex`](@ref) | A spare system of the same structure, and sharing `x` with another. |
 | [`zero!!`](@ref), [`dampen!!`](@ref), [`solve!!`](@ref), [`getdiag!!`](@ref), [`setx!!`](@ref) | The may-mutate forms: each returns the system (or `d`), which the caller uses. |
-| [`fillsbyvalue`](@ref), [`setsystem`](@ref) | Whether the system is filled by value, and the fill by value. |
+| [`fillsbyvalue`](@ref), [`setsystem`](@ref), [`setgradient`](@ref) | Whether the system is filled by value, the fill by value, and the fill of `b` alone. |
 
 A system is a mutable object or an immutable value. The functions above that change a system have a `!!` form, which
 returns the system: a mutable system is changed and returned (the generic methods call the `!` form), and a value
@@ -470,3 +470,18 @@ ls, status = solve!!(ls, :auto)   # Success; getx(ls) == [2.0, 2.0]
 ```
 """
 setsystem
+
+"""
+    setgradient(ls, g) -> ls
+
+Returns the value system `ls` holding the gradient `g` as `b`, with `A`, the damping and `x` of `ls`: the fill for a
+new gradient of the same Hessian. Defined only for a system that [`fillsbyvalue`](@ref); [`setsystem`](@ref) sets both.
+
+# Example
+```julia
+ls = setsystem(makehessiansystem(static(2), :auto), SVector(4.0, 8.0), SMatrix{2, 2}(2.0, 0.0, 0.0, 4.0))
+ls = setgradient(ls, SVector(2.0, 4.0))
+ls, status = solve!!(ls, :auto)   # Success; getx(ls) == [1.0, 1.0]
+```
+"""
+setgradient

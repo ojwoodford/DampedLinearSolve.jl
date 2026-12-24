@@ -70,6 +70,7 @@ and what they return works with both:
 | `getdiag!(d, ls)` | `d = getdiag!!(d, ls)` |
 | writing `getx(ls)` | `ls = setx!!(ls, x)` |
 | writing `getA(ls)` and `getb(ls)` | `ls = setsystem(ls, g, H)`, for a value system |
+| writing `getb(ls)` alone | `ls = setgradient(ls, g)`, for a value system |
 
 - A **mutable system** (every dense, sparse and Jacobian system, and every system of another package) implements
   the `!` forms. The generic `!!` methods call them and return the same object, so such a system needs no

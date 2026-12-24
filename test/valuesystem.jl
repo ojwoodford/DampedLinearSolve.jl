@@ -5,6 +5,9 @@ const DLS = DampedLinearSolve
 vs_fill_solve(ls0, g, H, λ) = getx(first(solve!!(dampen!!(setsystem(ls0, g, H), λ))))
 vs_fill_solve_allocs(ls0, g, H, λ) = (vs_fill_solve(ls0, g, H, λ); @allocated vs_fill_solve(ls0, g, H, λ))
 
+vs_gradient_solve(ls0, g) = getx(first(solve!!(setgradient(ls0, g))))
+vs_gradient_solve_allocs(ls0, g) = (vs_gradient_solve(ls0, g); @allocated vs_gradient_solve(ls0, g))
+
 # The may-mutate forms of the contract and the static system as a value (the contract's "Mutable systems and value
 # systems")
 @testset "valuesystem.jl" begin
@@ -33,6 +36,7 @@ vs_fill_solve_allocs(ls0, g, H, λ) = (vs_fill_solve(ls0, g, H, λ); @allocated 
             @test setx!!(ls, x) === ls && getx(ls) === x
             @test setx!!(ls, [1.0, 2.0, 3.0]) === ls && getx(ls) === x && x == [1.0, 2.0, 3.0]
             @test_throws MethodError setsystem(ls, g, H)
+            @test_throws MethodError setgradient(ls, g)
         end
     end
 
@@ -51,6 +55,11 @@ vs_fill_solve_allocs(ls0, g, H, λ) = (vs_fill_solve(ls0, g, H, λ); @allocated 
             @test getA(setsystem(ls0, g, Hu)) == H
             @test getA(setsystem(ls0, g, getA(ls))) === getA(ls)
             @test getA(setsystem(ls0, SVector{3}(g), SMatrix{3, 3}(H))) == H
+            # a new gradient alone: the matrix, the solution and the damping stay
+            d = dampen!!(setx!!(ls, [7.0, 8.0, 9.0]), 0.25, sc)
+            dg = setgradient(d, [3.0, 2.0, 1.0])
+            @test dg === setsystem(d, SVector(3.0, 2.0, 1.0), H) && getA(dg) === getA(d) && getb(d) == g
+            @test getx(first(solve!!(dg))) === getx(first(solve!!(setsystem(d, [3.0, 2.0, 1.0], H))))
             # each !! form returns a new value of the same type, and leaves the value it was given as it was
             for s in (:auto, :cholesky, :ldl, :qr)
                 l1 = dampen!!(ls, 0.5)
@@ -84,6 +93,7 @@ vs_fill_solve_allocs(ls0, g, H, λ) = (vs_fill_solve(ls0, g, H, λ); @allocated 
             @test_throws MethodError DLS.solve!(ls, static(:auto))
             # nothing allocates (measured behind a function barrier: Julia 1.10 boxes variables captured at testset scope)
             @test vs_fill_solve_allocs(ls0, SVector{3}(g), SMatrix{3, 3}(H), 0.5) == 0
+            @test vs_gradient_solve_allocs(ls, SVector{3}(g)) == 0
         end
         # Float32: the matrix rounded once into the system's element type
         ls32 = makehessiansystem(zeros(MMatrix{3, 3, Float32}), :auto)

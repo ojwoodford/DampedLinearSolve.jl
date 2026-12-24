@@ -153,6 +153,19 @@ function conformance_solve!!(ls, s, Qw, b, what)
     return ls, copy(getx(ls))
 end
 
+# A value system takes a new right-hand side alone, and solves with the matrix it holds; the system it was made from is a
+# value, so the caller's is unchanged. A mutable system's `getb` is written directly.
+conformance_setgradient(::False, ls, s, Qw, λ0, rtol) = nothing
+function conformance_setgradient(::True, ls, s, Qw, λ0, rtol)
+    n = length(getb(ls))
+    b = conformance_vector(n, 0.4)
+    new = setgradient(ls, b)
+    getb(new) == b || conformance_error("setgradient sets b", s)
+    new, x = conformance_solve!!(new, s, Qw, b, "solve after setgradient")
+    relerr(x, (Qw + λ0 * I) \ b) <= rtol || conformance_error("setgradient keeps A and the damping", s, "relative error $(relerr(x, (Qw + λ0 * I) \ b))")
+    return nothing
+end
+
 """
     check_linear_system(make_ls; n, linsolvers, rtol = 1e-8)
 
@@ -187,6 +200,7 @@ The rules, for each solver:
   undamped, damped, and also when the solve fails.
 - `dampen!(ls, λ)` solves `(A + λI) x = b`; `dampen!(ls, λ, s)` solves `(A + λ Diagonal(s)) x = b`;
   each replaces the damping set before, so returning to an earlier damping gives the identical `x`.
+- For a value system, `setgradient(ls, g)` sets `b` and keeps `A` and the damping.
 - `copy_structure(ls)` has its own `A` and `b`: filling and solving it changes neither the
   original's `A` and `b` nor the original's next solution.
 - `sharex(trial, ls)` returns a system whose `getx` is `getx(ls)`.
@@ -292,6 +306,9 @@ function check_linear_system_solver(make_ls, n, s, rtol64)
     ls, xs = conformance_solve!!(ls, s, Qw, b, "second $base")
     xs == x0 ||
         conformance_error("dampen! replaces the damping set before (no drift)", s, "returning to no damping gave a different x")
+
+    # setgradient (a value system): a new b for the same A
+    conformance_setgradient(fillsbyvalue(ls), ls, s, Qw, λ0, rtol)
 
     # copy_structure: its own A and b
     trial = copy_structure(ls)

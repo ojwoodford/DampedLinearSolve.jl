@@ -68,6 +68,7 @@ getdiag!!
 setx!!
 fillsbyvalue
 setsystem
+setgradient
 ```
 
 ## The spare system

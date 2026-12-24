@@ -17,7 +17,7 @@ function dampen! end
 # `scaled`, the Marquardt scaling `scaling`: the scaling is always an `SVector`, and `scaled` says whether it applies, so
 # that the type of the system is the same whichever `dampen!!` set it. A function of the contract that changes the
 # system returns a new value (its `!!` form); the `!` forms are not defined for it. It is filled by value
-# (`setsystem`), not through `getA` and `getb`, which return values.
+# (`setsystem`, or `setgradient` for a new `b` alone), not through `getA` and `getb`, which return values.
 struct StaticLinearSystem{N, T, L} <: AbstractLinearSystem
     A::SHermitianCompact{N, T, L}
     b::SVector{N, Float64}
@@ -299,6 +299,9 @@ end
 @inline statichessian(H::AbstractMatrix, ::Type{SHermitianCompact{N, T, L}}) where {N, T, L} = SHermitianCompact{N, T, L}(lowertriangle(H, Val(N), T))
 @inline setsystem(ls::StaticLinearSystem{N, T, L}, g, H) where {N, T, L} =
     StaticLinearSystem{N, T, L}(statichessian(H, SHermitianCompact{N, T, L}), SVector{N, Float64}(g), ls.x, ls.lambda, ls.scaling, ls.scaled)
+# A new gradient for the same Hessian: `A` and the damping as they are
+@inline setgradient(ls::StaticLinearSystem{N, T, L}, g) where {N, T, L} =
+    StaticLinearSystem{N, T, L}(ls.A, SVector{N, Float64}(g), ls.x, ls.lambda, ls.scaling, ls.scaled)
 
 # Copy structure for trial relinearization (LevMarDataTrial)
 # The static system's copy is a value with `A` and `b` zero, and `x` and the damping of the original

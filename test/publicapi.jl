@@ -40,6 +40,7 @@ const PUBLIC_API = sort([
     :max_diag,
     :quadform,
     :quadratic_model_change,
+    :setgradient,
     :setsystem,
     :setx!!,
     :sharex,
