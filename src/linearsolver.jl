@@ -206,11 +206,31 @@ end
 end
 
 # The static system's solve: on failure the system is returned unchanged (its `x` as it was)
-@inline function solve!!(ls::StaticLinearSystem{N, T, L}, s::Union{StaticSymbol{:auto}, StaticSymbol{:cholesky}, StaticSymbol{:ldl}, StaticSymbol{:qr}}) where {N, T, L}
-    status, x = isset(ls.scaled) ? staticsolve(ls.A, ls.b, ls.lambda, ls.scaling, s) : staticsolve(ls.A, ls.b, ls.lambda, nothing, s)
+@inline function solve!!(ls::StaticLinearSystem{N, T, L, F}, s::Union{StaticSymbol{:auto}, StaticSymbol{:cholesky}, StaticSymbol{:ldl}, StaticSymbol{:qr}}) where {N, T, L, F}
+    status, x, factor = keptsolve(ls.factor, ls, s)
     status == NotPositiveDefinite && return ls, status
-    return StaticLinearSystem{N, T, L}(ls.A, ls.b, x, ls.lambda, ls.scaling, ls.scaled), status
+    return StaticLinearSystem{N, T, L, F}(ls.A, ls.b, x, ls.lambda, ls.scaling, ls.scaled, factor), status
 end
+@inline keptsolve(factor, ls, s) = plainsolve(factor, ls, s)
+@inline function plainsolve(factor, ls, s)
+    status, x = isset(ls.scaled) ? staticsolve(ls.A, ls.b, ls.lambda, ls.scaling, s) : staticsolve(ls.A, ls.b, ls.lambda, nothing, s)
+    return status, x, factor
+end
+# A system that keeps its factor: an undamped solve uses the kept Cholesky factor, or computes and keeps it, by the same
+# operations as `staticsolve`, so with the same bits. Everything else is solved as without one, the factor kept as it was:
+# a damped solve, `:qr` (an LU, which is not kept), and an undamped matrix that is not positive definite, whose failure
+# (or, for `:ldl`, whose LU) is found again at each solve.
+@inline function keptsolve(kept::KeptFactor{N, T, N2}, ls, s::Union{StaticSymbol{:auto}, StaticSymbol{:cholesky}, StaticSymbol{:ldl}}) where {N, T, N2}
+    if !(ls.lambda > 0)
+        isset(kept.valid) && return Success, factorsolve(Cholesky(kept.factors, 'U', 0), ls.b), kept
+        cholfac = cholesky(Symmetric(SMatrix{N, N, T}(ls.A)); check=false)
+        if issuccess(cholfac) && has_positive_pivots(cholfac)
+            return Success, factorsolve(cholfac, ls.b), KeptFactor{N, T, N2}(getfield(cholfac, :factors), true)
+        end
+    end
+    return plainsolve(kept, ls, s)
+end
+@inline factorsolve(cholfac::Cholesky{T}, b::SVector{N}) where {N, T} = SVector{N, Float64}(@inline(cholfac \ SVector{N, T}(b)))
 
 # DenseLinearSystem. `prepare_dense!` writes the conditioned, damped matrix S(A + λD)S into `A_scratch` and the
 # right-hand side S b into `rhs` (narrowed to `T`); the factorization solves `rhs` in place, and `finish_dense!` widens

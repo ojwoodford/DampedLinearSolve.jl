@@ -67,8 +67,8 @@ solved, not part of it.
 Indefinite
 
 """
-    makehessiansystem(H, linsolver) -> AbstractLinearSystem
-    makehessiansystem(n, linsolver) -> AbstractLinearSystem
+    makehessiansystem(H, linsolver; keepfactor = static(false)) -> AbstractLinearSystem
+    makehessiansystem(n, linsolver; keepfactor = static(false)) -> AbstractLinearSystem
 
 A linear system built from a Hessian prototype `H`, whose `A` is stored as `H` describes, or,
 without a prototype, a system of `n` variables: static (`StaticArrays`, stack allocated) when `n`
@@ -86,6 +86,12 @@ factorization are held in it, while `b`, `x`, the damping and the queries are `F
 type is an `ArgumentError`, as is a `linsolver` that does not offer `Float32` for that kind of system
 (see the contract's "Precision"). Without a prototype the system is `Float64`. The dense and sparse
 systems are conditioned inside the solve (the contract's "Conditioning"); the static system is not.
+
+`keepfactor = static(true)`, for a static system only (an `ArgumentError` otherwise), builds one that keeps the
+Cholesky factor of its undamped `A` from the first undamped solve and reuses it in the later ones, until `A` is
+replaced: for a caller that solves one matrix with several right-hand sides ([`setgradient`](@ref)). The solutions are the
+same, bit for bit. A damped solve factorizes as usual and leaves the kept factor alone. `:auto`, `:cholesky` and `:ldl`
+(where the matrix is positive definite) use it; `:qr` factorizes every time.
 
 A package that implements the contract adds methods for its own prototypes. `linsolver` (a
 `Symbol` or a `StaticSymbol`) is used to preallocate the solver's workspace, and the system must be

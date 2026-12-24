@@ -95,6 +95,50 @@ vs_gradient_solve_allocs(ls0, g) = (vs_gradient_solve(ls0, g); @allocated vs_gra
             @test vs_fill_solve_allocs(ls0, SVector{3}(g), SMatrix{3, 3}(H), 0.5) == 0
             @test vs_gradient_solve_allocs(ls, SVector{3}(g)) == 0
         end
+        # A kept factor (`keepfactor`): the same solutions as without one, bit for bit
+        @testset "kept factor, $T, :$s" for T in (Float64, Float32), s in (:auto, :cholesky, :ldl, :qr)
+            P = zeros(MMatrix{3, 3, T})
+            plain = setsystem(makehessiansystem(P, s), g, H)
+            kept0 = makehessiansystem(P, s; keepfactor = static(true))
+            @test isbits(kept0) && plain.factor === nothing
+            isvalid(ls) = DLS.isset(ls.factor.valid)
+            sol(ls) = (r = solve!!(ls, s); (getx(r[1]), r[2]))
+            kept = setsystem(kept0, g, H)
+            @test !isvalid(kept0) && !isvalid(kept)
+            # a damped solve neither computes a factor nor uses one
+            kd, st = solve!!(dampen!!(kept, 0.5), s)
+            @test st == Success && !isvalid(kd) && getx(kd) === sol(dampen!!(plain, 0.5))[1]
+            k1, st = solve!!(kept, s)
+            @test st == Success && isvalid(k1) == (s !== :qr) && getx(k1) === sol(plain)[1]
+            # carried by a new gradient, a damping, a set solution and sharex, and used after them
+            g2 = [0.3, 0.1, -4.0]
+            k2 = sharex(setx!!(dampen!!(dampen!!(setgradient(k1, g2), 0.25, sc), 0.0), g), k1)
+            @test k2.factor === k1.factor && sol(k2) === sol(setgradient(plain, g2))
+            # it is used: another factor in its place gives another solution, undamped only
+            if s !== :qr
+                other = first(solve!!(setsystem(kept0, g, H + I), s))
+                fake = typeof(k1)(k1.A, k1.b, k1.x, k1.lambda, k1.scaling, k1.scaled, other.factor)
+                @test sol(fake)[1] === getx(other)
+                @test sol(dampen!!(fake, 0.5)) === sol(dampen!!(plain, 0.5))
+            end
+            for λs in ((0.5,), (0.25, sc))
+                kd, st = solve!!(dampen!!(k2, λs...), s)
+                @test kd.factor === k1.factor && (getx(kd), st) === sol(dampen!!(setgradient(plain, g2), λs...))
+            end
+            # dropped with the matrix it is of
+            @test !isvalid(zero!!(k1)) && !isvalid(copy_structure(k1)) && copy_structure(k1) isa typeof(k1)
+            H2 = H + Diagonal(sc)
+            @test !isvalid(setsystem(k1, g, H2)) && sol(setsystem(k1, g, H2)) === sol(setsystem(plain, g, H2))
+            # a failure is found again at each solve, and is not kept
+            N = [-1.0 0.2 0.0; 0.2 1.0 0.0; 0.0 0.0 1.0]
+            kn, st = solve!!(setsystem(k1, g, N), s)
+            @test !isvalid(kn) && st == sol(setsystem(plain, g, N))[2] && solve!!(kn, s)[2] == st
+            @test vs_fill_solve_allocs(kept0, SVector{3}(g), SMatrix{3, 3}(H), 0.0) == 0
+            @test vs_gradient_solve_allocs(k1, SVector{3}(g)) == 0
+        end
+        for (H_, l) in ((zeros(3, 3), :auto), (sparse(1.0I, 3, 3), :auto), (3, :auto))
+            @test_throws ArgumentError makehessiansystem(H_, l; keepfactor = static(true))
+        end
         # Float32: the matrix rounded once into the system's element type
         ls32 = makehessiansystem(zeros(MMatrix{3, 3, Float32}), :auto)
         H1 = H .+ 1e-9

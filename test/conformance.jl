@@ -90,6 +90,7 @@ checker_message(make_ls; kwargs...) = try check_linear_system(make_ls; kwargs...
             @test check_linear_system(s -> DLS.makehessiansystem(static(n), s); n, linsolvers=solvers) === nothing
             @test check_linear_system(s -> DLS.makehessiansystem(zeros(MMatrix{n, n}), s); n, linsolvers=solvers) === nothing
             @test DLS.makehessiansystem(static(n), :auto) isa DLS.StaticLinearSystem
+            @test check_linear_system(s -> DLS.makehessiansystem(static(n), s; keepfactor=static(true)); n, linsolvers=solvers) === nothing
         end
     end
 

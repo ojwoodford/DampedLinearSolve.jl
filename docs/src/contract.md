@@ -39,6 +39,11 @@ The system applies the damping it is given; it never chooses it.
   `makehessiansystem(n, linsolver)`: a system of `n` variables with no prototype, static (stack
   allocated, `StaticArrays`) when `n` is a `Static.StaticInt`, dense when it is an `Int`. The caller
   decides between the two by the type of `n`.
+  With the keyword `keepfactor = static(true)` a static system also keeps the Cholesky factor of its undamped
+  `A`, for solving one `A` with several `b`: the first undamped solve stores it, `setgradient`, `dampen!!`,
+  `setx!!` and `sharex` carry it, `setsystem` and `zero!!` drop it, and `copy_structure` gives none. Damped
+  solves neither use nor replace it, a failed factorization is not kept, and the solutions are the same bits
+  as without it. Other systems throw an `ArgumentError` for it.
 - `makejacobiansystem(J, n, linsolver)`: a Jacobian system built from a Jacobian prototype `J` (a
   `Matrix`, a `SparseMatrixCSC{T, Int}`, or an integer number of residuals `m`) and `n`
   variables. With a static `n`, a dense `J` and a QR solver, the system is static when `m·n` is small.

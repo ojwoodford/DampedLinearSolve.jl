@@ -18,21 +18,36 @@ function dampen! end
 # that the type of the system is the same whichever `dampen!!` set it. A function of the contract that changes the
 # system returns a new value (its `!!` form); the `!` forms are not defined for it. It is filled by value
 # (`setsystem`, or `setgradient` for a new `b` alone), not through `getA` and `getb`, which return values.
-struct StaticLinearSystem{N, T, L} <: AbstractLinearSystem
+# `factor` is `nothing`, or, for a system built with `keepfactor = static(true)`, a `KeptFactor`: the Cholesky factor of
+# the undamped `A`, once an undamped solve has computed it. What sets a new `A` drops it; everything else carries it. It
+# is a type parameter, so that a system that keeps no factor has the size it would have without the field.
+struct StaticLinearSystem{N, T, L, F} <: AbstractLinearSystem
     A::SHermitianCompact{N, T, L}
     b::SVector{N, Float64}
     x::SVector{N, Float64}
     lambda::Float64
     scaling::SVector{N, Float64}
     scaled::WordFlag
+    factor::F
 end
 trianglesize(N) = (N * (N + 1)) >> 1
-function StaticLinearSystem{N, T}() where {N, T}
+StaticLinearSystem{N, T}() where {N, T} = StaticLinearSystem{N, T}(nothing)
+function StaticLinearSystem{N, T}(factor::F) where {N, T, F}
     L = trianglesize(N)
     z = zero(SVector{N, Float64})
-    return StaticLinearSystem{N, T, L}(SHermitianCompact{N, T, L}(zero(SVector{L, T})), z, z, 0.0, z, false)
+    return StaticLinearSystem{N, T, L, F}(SHermitianCompact{N, T, L}(zero(SVector{L, T})), z, z, 0.0, z, false, factor)
 end
 StaticLinearSystem{N}() where N = StaticLinearSystem{N, Float64}()
+
+# The factor a static system keeps: `factors`, the upper triangular matrix that `cholesky` returned, when `valid`
+struct KeptFactor{N, T, N2}
+    factors::SMatrix{N, N, T, N2}
+    valid::WordFlag
+end
+KeptFactor{N, T}() where {N, T} = KeptFactor{N, T, N * N}(zero(SMatrix{N, N, T, N * N}), false)
+# The system's `factor` field when its `A` is replaced: no factor
+@inline dropfactor(::Nothing) = nothing
+@inline dropfactor(k::KeptFactor{N, T, N2}) where {N, T, N2} = KeptFactor{N, T, N2}(k.factors, false)
 
 # Dense linear system. `solver_ws` holds preallocated factorization or Krylov workspaces
 # (`nothing` when the solver needs none), built by `makedensews`. `rhs` (length n, in `T`) holds the
@@ -180,8 +195,13 @@ makesparsews(A, s::Symbol) = makesparsews(A, static(s))
 # `makehessiansystem` builds the system conditioned (conditioning.jl); `hessiansystem(H, linsolver, condition)` is the
 # internal builder, whose `condition = false` (for tests only) builds a conditioned system type unconditioned. The
 # static systems are never conditioned and ignore it.
-makehessiansystem(H::AbstractMatrix, linsolver) = hessiansystem(H, linsolver, true)
-makehessiansystem(n::Union{Integer, StaticInt}, linsolver) = hessiansystem(n, linsolver, true)
+makehessiansystem(H::AbstractMatrix, linsolver; keepfactor::StaticBool = False()) = keptsystem(keepfactor, H, linsolver)
+makehessiansystem(n::Union{Integer, StaticInt}, linsolver; keepfactor::StaticBool = False()) = keptsystem(keepfactor, n, linsolver)
+# With `keepfactor`, the static system with a place for its factor; no other system keeps one
+keptsystem(::False, H, linsolver) = hessiansystem(H, linsolver, true)
+keptsystem(::True, H::Union{StaticMatrix, StaticInt}, linsolver) = withkeptfactor(hessiansystem(H, linsolver, true))
+keptsystem(::True, H, linsolver) = throw(ArgumentError("keepfactor = static(true) needs a static system: a static Hessian prototype or a static number of variables (got $(H isa Integer ? H : typeof(H)))."))
+withkeptfactor(::StaticLinearSystem{N, T}) where {N, T} = StaticLinearSystem{N, T}(KeptFactor{N, T}())
 
 function hessiansystem(H::SparseMatrixCSC{T}, linsolver, condition::Bool) where T
     check_eltype(T, "The sparse Hessian prototype")
@@ -279,15 +299,15 @@ fillsbyvalue(::AbstractLinearSystem) = False()
 fillsbyvalue(::StaticLinearSystem) = True()
 
 # The static system's `!!` forms
-zero!!(ls::StaticLinearSystem{N, T, L}) where {N, T, L} =
-    StaticLinearSystem{N, T, L}(SHermitianCompact{N, T, L}(zero(SVector{L, T})), zero(SVector{N, Float64}), ls.x, ls.lambda, ls.scaling, ls.scaled)
-dampen!!(ls::StaticLinearSystem{N, T, L}, lambda::Real) where {N, T, L} =
-    StaticLinearSystem{N, T, L}(ls.A, ls.b, ls.x, Float64(lambda), ls.scaling, false)
+zero!!(ls::StaticLinearSystem{N, T, L, F}) where {N, T, L, F} =
+    StaticLinearSystem{N, T, L, F}(SHermitianCompact{N, T, L}(zero(SVector{L, T})), zero(SVector{N, Float64}), ls.x, ls.lambda, ls.scaling, ls.scaled, dropfactor(ls.factor))
+dampen!!(ls::StaticLinearSystem{N, T, L, F}, lambda::Real) where {N, T, L, F} =
+    StaticLinearSystem{N, T, L, F}(ls.A, ls.b, ls.x, Float64(lambda), ls.scaling, false, ls.factor)
 dampen!!(ls::StaticLinearSystem, lambda::Real, ::Nothing) = dampen!!(ls, lambda)
-dampen!!(ls::StaticLinearSystem{N, T, L}, lambda::Real, scaling) where {N, T, L} =
-    StaticLinearSystem{N, T, L}(ls.A, ls.b, ls.x, Float64(lambda), SVector{N, Float64}(scaling), true)
+dampen!!(ls::StaticLinearSystem{N, T, L, F}, lambda::Real, scaling) where {N, T, L, F} =
+    StaticLinearSystem{N, T, L, F}(ls.A, ls.b, ls.x, Float64(lambda), SVector{N, Float64}(scaling), true, ls.factor)
 getdiag!!(d, ls::StaticLinearSystem{N}) where N = SVector{N, Float64}(ntuple(i -> @inbounds(Float64(ls.A[i, i])), Val(N)))
-setx!!(ls::StaticLinearSystem{N, T, L}, x) where {N, T, L} = StaticLinearSystem{N, T, L}(ls.A, ls.b, SVector{N, Float64}(x), ls.lambda, ls.scaling, ls.scaled)
+setx!!(ls::StaticLinearSystem{N, T, L, F}, x) where {N, T, L, F} = StaticLinearSystem{N, T, L, F}(ls.A, ls.b, SVector{N, Float64}(x), ls.lambda, ls.scaling, ls.scaled, ls.factor)
 
 # The lower triangle of `H` (column-major, as `SHermitianCompact` stores it), in `T`: each entry rounded once, as a
 # store into the system's storage rounds it
@@ -297,16 +317,16 @@ setx!!(ls::StaticLinearSystem{N, T, L}, x) where {N, T, L} = StaticLinearSystem{
 end
 @inline statichessian(H::SHermitianCompact{N, T, L}, ::Type{SHermitianCompact{N, T, L}}) where {N, T, L} = H
 @inline statichessian(H::AbstractMatrix, ::Type{SHermitianCompact{N, T, L}}) where {N, T, L} = SHermitianCompact{N, T, L}(lowertriangle(H, Val(N), T))
-@inline setsystem(ls::StaticLinearSystem{N, T, L}, g, H) where {N, T, L} =
-    StaticLinearSystem{N, T, L}(statichessian(H, SHermitianCompact{N, T, L}), SVector{N, Float64}(g), ls.x, ls.lambda, ls.scaling, ls.scaled)
-# A new gradient for the same Hessian: `A` and the damping as they are
-@inline setgradient(ls::StaticLinearSystem{N, T, L}, g) where {N, T, L} =
-    StaticLinearSystem{N, T, L}(ls.A, SVector{N, Float64}(g), ls.x, ls.lambda, ls.scaling, ls.scaled)
+@inline setsystem(ls::StaticLinearSystem{N, T, L, F}, g, H) where {N, T, L, F} =
+    StaticLinearSystem{N, T, L, F}(statichessian(H, SHermitianCompact{N, T, L}), SVector{N, Float64}(g), ls.x, ls.lambda, ls.scaling, ls.scaled, dropfactor(ls.factor))
+# A new gradient for the same Hessian: `A`, its factor if one is kept, and the damping as they are
+@inline setgradient(ls::StaticLinearSystem{N, T, L, F}, g) where {N, T, L, F} =
+    StaticLinearSystem{N, T, L, F}(ls.A, SVector{N, Float64}(g), ls.x, ls.lambda, ls.scaling, ls.scaled, ls.factor)
 
 # Copy structure for trial relinearization (LevMarDataTrial)
 # The static system's copy is a value with `A` and `b` zero, and `x` and the damping of the original
-copy_structure(ls::StaticLinearSystem{N, T, L}) where {N, T, L} =
-    StaticLinearSystem{N, T, L}(SHermitianCompact{N, T, L}(zero(SVector{L, T})), zero(SVector{N, Float64}), ls.x, ls.lambda, ls.scaling, ls.scaled)
+copy_structure(ls::StaticLinearSystem{N, T, L, F}) where {N, T, L, F} =
+    StaticLinearSystem{N, T, L, F}(SHermitianCompact{N, T, L}(zero(SVector{L, T})), zero(SVector{N, Float64}), ls.x, ls.lambda, ls.scaling, ls.scaled, dropfactor(ls.factor))
 copy_structure(ls::DenseLinearSystem{T, W}) where {T, W} = DenseLinearSystem{T, W}(Matrix{T}(undef, size(ls.A)), Vector{Float64}(undef, length(ls.b)), ls.x, Matrix{T}(undef, size(ls.A)), Vector{T}(undef, length(ls.b)), Vector{Float64}(undef, length(ls.b)), ls.condition, ls.solver_ws, ls.lambda, ls.scaling, false)
 # The copy shares the solve's scratch (`Aw`, `rhs`, `sol`): each solve writes it in full before reading it; the
 # conditioning scale is per fill, so the copy has its own
@@ -329,7 +349,7 @@ copy_structure(ls::SparseLinearSystem{T, Ti, SWS}) where {T, Ti, SWS} = SparseLi
 
 # A system and its sharex form share A, so they share the fill and its conditioning scale
 # A value cannot share storage: the static system's `sharex` is a copy holding `from`'s `x`
-sharex(ls::StaticLinearSystem{N, T, L}, from) where {N, T, L} = StaticLinearSystem{N, T, L}(ls.A, ls.b, getx(from), ls.lambda, ls.scaling, ls.scaled)
+sharex(ls::StaticLinearSystem{N, T, L, F}, from) where {N, T, L, F} = StaticLinearSystem{N, T, L, F}(ls.A, ls.b, getx(from), ls.lambda, ls.scaling, ls.scaled, ls.factor)
 sharex(ls::DenseLinearSystem{T, W}, from) where {T, W} = ls.x === from.x ? ls : DenseLinearSystem{T, W}(ls.A, ls.b, from.x, ls.A_scratch, ls.rhs, ls.cs, ls.condition, ls.solver_ws, ls.lambda, ls.scaling, ls.scalevalid)
 sharex(ls::SparseLinearSystem{T, Ti, SWS}, from) where {T, Ti, SWS} = ls.x === from.x ? ls : SparseLinearSystem{T, Ti, SWS}(ls.A, ls.b, from.x, ls.diag_inds, ls.solver_ws, ls.diag_cache, ls.Aw, ls.rhs, ls.sol, ls.cs, ls.condition, ls.lambda, ls.scaling, ls.scalevalid)
 
