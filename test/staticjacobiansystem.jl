@@ -1,17 +1,18 @@
 using DampedLinearSolve, StaticArrays, LinearAlgebra, Static, Random, Test
-using DampedLinearSolve: dampen!, zero!, Success, NotPositiveDefinite, check_linear_system
-using DampedLinearSolve: getA, getb, getx, solve!
+using DampedLinearSolve: zero!, Success, NotPositiveDefinite, check_linear_system
+using DampedLinearSolve: getA, solve!
 const DLS = DampedLinearSolve
+include("problem.jl")
 
 # TP4: the static Jacobian system for small problems, against the dense Jacobian system
 
 function tp4_set!(ls, r)
     zero!(ls)
     getA(ls).r .= r
-    DLS.jtr!(getb(ls), getA(ls).J, getA(ls).r)
+    DLS.jtr!(ls.b, getA(ls).J, getA(ls).r)
     return ls
 end
-tp4_solve!(ls, lambda, scaling) = (dampen!(ls, lambda, scaling); solve!(ls, static(:qr)))
+tp4_solve!(ls, lambda, scaling) = (damp!(ls, lambda, scaling); solve!(ls, static(:qr)))
 
 # The exponential fit (20 residuals, 2 variables: m·n = 40, under the cap), without allocating
 const TP4_T = collect(range(0, 1; length = 20))
@@ -37,31 +38,31 @@ end
     @testset "Steps equal the dense Jacobian system's: ($m, $n)" for (m, n) in ((8, 3), (3, 3), (12, 1), (2, 5), (6, 6), (24, 2))
         rng = Xoshiro(m + 10n)
         J, r = randn(rng, m, n), randn(rng, m)
-        ls, ld = tp4_set!(DLS.StaticJacobianLinearSystem(copy(J)), r), tp4_set!(DLS.DenseJacobianLinearSystem(copy(J)), r)
-        @test getb(ls) ≈ getb(ld) rtol = 1e-14
+        ls, ld = tp4_set!(Problem(DLS.StaticJacobianLinearSystem(copy(J))), r), tp4_set!(Problem(DLS.DenseJacobianLinearSystem(copy(J))), r)
+        @test ls.b ≈ ld.b rtol = 1e-14
         v = randn(rng, n)
         @test DLS.quadform(getA(ls), v) ≈ DLS.quadform(getA(ld), v) rtol = 1e-14
         @test DLS.max_diag(getA(ls)) == DLS.max_diag(getA(ld))
         for (lambda, scaling) in ((0.0, nothing), (0.3, nothing), (0.3, 0.5 .+ rand(rng, n)), (1e-10, nothing))
             a, b = tp4_solve!(ls, lambda, scaling), tp4_solve!(ld, lambda, scaling)
             @test a == b == (m < n && lambda == 0 ? NotPositiveDefinite : Success)
-            a == Success && @test getx(ls) ≈ getx(ld) rtol = 1e-12
+            a == Success && @test ls.x ≈ ld.x rtol = 1e-12
         end
         # a duplicated column is rank deficient undamped, as for the dense system
         Jr = hcat(J, J[:, 1])
         if m * (n + 1) <= 64
-            lr, lq = tp4_set!(DLS.StaticJacobianLinearSystem(copy(Jr)), r), tp4_set!(DLS.DenseJacobianLinearSystem(copy(Jr)), r)
+            lr, lq = tp4_set!(Problem(DLS.StaticJacobianLinearSystem(copy(Jr))), r), tp4_set!(Problem(DLS.DenseJacobianLinearSystem(copy(Jr))), r)
             @test tp4_solve!(lr, 0.0, nothing) == tp4_solve!(lq, 0.0, nothing)
         end
     end
 
     @testset "Non-finite J or r" begin
         for (J, r) in (([1.0 NaN; 0.0 1.0; 1.0 1.0], ones(3)), ([1.0 0.0; 0.0 1.0; 1.0 1.0], [1.0, Inf, 0.0]))
-            ls = tp4_set!(DLS.StaticJacobianLinearSystem(copy(J)), r)
+            ls = tp4_set!(Problem(DLS.StaticJacobianLinearSystem(copy(J))), r)
             @test tp4_solve!(ls, 1.0, nothing) == NotPositiveDefinite
-            @test all(isnan, getx(ls))
+            @test all(isnan, ls.x)
         end
-        @test_throws ArgumentError solve!(DLS.StaticJacobianLinearSystem(ones(3, 2)), static(:cholesky))
+        @test_throws ArgumentError solve!(Problem(DLS.StaticJacobianLinearSystem(ones(3, 2))), static(:cholesky))
     end
 
     @testset "Meets the linear-system interface: ($m, $n)" for (m, n) in ((8, 5), (5, 5), (3, 5), (8, 1))

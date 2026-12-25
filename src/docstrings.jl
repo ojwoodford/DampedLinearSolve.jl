@@ -1,8 +1,9 @@
 """
     AbstractLinearSystem
 
-Supertype of the linear systems: a symmetric matrix `A`, a vector `b` and a solution `x` of
-dimension `n`, and a damping to apply when solving. The built-in systems are built by
+Supertype of the linear systems: a symmetric matrix `A` of dimension `n`, held for solving `(A + λD) x = b`, with
+the workspaces its solves need. The right-hand side `b`, the solution `x` and the damping belong to the caller, who
+hands them to each solve. The built-in systems are built by
 [`makehessiansystem`](@ref) (static, dense and sparse `A`) and [`makejacobiansystem`](@ref) (`A = JᵀJ`
 held as a Jacobian `J` and a residual `r`, dense, sparse or static). A new system type implements
 the functions of the contract below, as methods of `DampedLinearSolve`'s functions, and should
@@ -11,19 +12,20 @@ each rule.
 
 | Function | Contract |
 |:---|:---|
-| [`getA`](@ref), [`getb`](@ref), [`getx`](@ref) | The storage of `A`, `b` (length `n`) and `x` (length `n`). |
-| [`zero!`](@ref) | Prepares a fresh fill: zeroes `b` and accumulated storage, invalidates what was computed from the old fill. |
+| [`getA`](@ref) | The storage of `A`. |
+| [`zerovector`](@ref) | A zero vector to use as `b` or `x`. |
+| [`zero!`](@ref) | Prepares a fresh fill: zeroes accumulated storage, invalidates what was computed from the old fill. |
 | [`getJ`](@ref), [`getr`](@ref), [`gradient!`](@ref), [`markstale!`](@ref) | A Jacobian system's storage: `J` and `r`, `b = Jᵀr`, and "`J` or `r` was written". |
-| [`dampen!`](@ref) | Records `λI` or `λ·Diagonal(s)`, applied only inside `solve!`. |
-| [`solve!`](@ref) | Solves the damped system into `x`, leaving `A` and `b` as filled; returns a [`SolveStatus`](@ref). |
+| [`solve!`](@ref) | Solves the system, damped by `λI` or `λ·Diagonal(s)`, into `x`, leaving `A` and `b` as filled; returns a [`SolveStatus`](@ref). |
 | [`max_diag`](@ref), [`getdiag!`](@ref), [`quadform`](@ref), [`quadratic_model_change`](@ref), [`dampingfloor`](@ref), [`isfinitesystem`](@ref), [`systemeltype`](@ref) | Queries on the undamped system, and its element type. |
-| [`copy_structure`](@ref), [`sharex`](@ref) | A spare system of the same structure, and sharing `x` with another. |
-| [`zero!!`](@ref), [`dampen!!`](@ref), [`solve!!`](@ref), [`getdiag!!`](@ref), [`setx!!`](@ref) | The may-mutate forms: each returns the system (or `d`), which the caller uses. |
-| [`fillsbyvalue`](@ref), [`setsystem`](@ref) | Whether the system is filled by value, and the fill by value. |
+| [`copy_structure`](@ref) | A spare system of the same structure. |
+| [`zero!!`](@ref), [`solve!!`](@ref), [`getdiag!!`](@ref) | The may-mutate forms: each returns the system, `x` or `d`, which the caller uses. |
+| [`fillsbyvalue`](@ref), [`sethessian`](@ref) | Whether the system is filled by value, and the fill by value. |
+| [`factorize!!`](@ref) | The system with the factor of its undamped `A`, for solving it with several `b`. |
 
-A system is a mutable object or an immutable value. The functions above that change a system have a `!!` form, which
-returns the system: a mutable system is changed and returned (the generic methods call the `!` form), and a value
-system (the static Hessian system) is returned as a new value, its `!` forms not defined. A caller that uses the `!!`
+A system is a mutable object or an immutable value. The functions above that change their first argument have a `!!`
+form, which returns it: a mutable system (or its vector) is changed and returned (the generic methods call the `!`
+form), and for a value system (the static Hessian system) a new value is returned, the `!` forms not defined. A caller that uses the `!!`
 forms and what they return works with both.
 """
 AbstractLinearSystem
@@ -67,15 +69,15 @@ solved, not part of it.
 Indefinite
 
 """
-    makehessiansystem(H, linsolver) -> AbstractLinearSystem
-    makehessiansystem(n, linsolver) -> AbstractLinearSystem
+    makehessiansystem(H, linsolver; keepfactor = static(false)) -> AbstractLinearSystem
+    makehessiansystem(n, linsolver; keepfactor = static(false)) -> AbstractLinearSystem
 
 A linear system built from a Hessian prototype `H`, whose `A` is stored as `H` describes, or,
 without a prototype, a system of `n` variables: static (`StaticArrays`, stack allocated) when `n`
 is a `Static.StaticInt`, dense when it is an `Int`.
 
 - `H::StaticMatrix` (an `MMatrix` or an `SMatrix`): a static system, an immutable value of its own
-  (`H` is not written), filled by value ([`setsystem`](@ref)) and changed through the `!!` forms.
+  (`H` is not written), filled by value ([`sethessian`](@ref)) and solved through the `!!` forms.
 - `H::Matrix`: a dense system that writes into `H`; any other `AbstractMatrix`: a dense system on a
   copy of the same element type.
 - `H::SparseMatrixCSC`: a sparse system that writes into `H`, or into a copy with explicit
@@ -86,6 +88,13 @@ factorization are held in it, while `b`, `x`, the damping and the queries are `F
 type is an `ArgumentError`, as is a `linsolver` that does not offer `Float32` for that kind of system
 (see the contract's "Precision"). Without a prototype the system is `Float64`. The dense and sparse
 systems are conditioned inside the solve (the contract's "Conditioning"); the static system is not.
+
+`keepfactor = static(true)` builds a dense or sparse system that keeps the factorization of its undamped `A` from the
+first undamped solve and reuses it in the later ones, until [`zero!`](@ref) begins a new `A`: for a caller that solves
+one matrix with several right-hand sides. The solutions are those of a newly filled system, bit for bit. A damped solve
+factorizes as usual and leaves the kept factor, which has storage of its own, alone. `:auto`, `:cholesky` and `:ldl` use
+it; `:qr`, the iterative solvers and `:pardiso` keep nothing. A static system needs no place for a factor, so the
+keyword does not change it: [`factorize!!`](@ref) returns one that holds it, and works for every system.
 
 A package that implements the contract adds methods for its own prototypes. `linsolver` (a
 `Symbol` or a `StaticSymbol`) is used to preallocate the solver's workspace, and the system must be
@@ -103,8 +112,8 @@ makehessiansystem
     makejacobiansystem(J, n, linsolver) -> AbstractLinearSystem
 
 A Jacobian linear system built from a Jacobian prototype `J`, for `n` variables: `A = JᵀJ` held as `J`
-and the residual `r` ([`getJ`](@ref), [`getr`](@ref)), `b = Jᵀr`, and each solve the solution of
-`min ‖J x − r‖² + λ xᵀD x` from `J`, without forming `JᵀJ` unless `linsolver` is `:cholesky` or `:ldl`.
+and the residual `r` ([`getJ`](@ref), [`getr`](@ref)), solved for `b = Jᵀr`, each solve the solution of
+`min ‖J x − r‖² + λ xᵀD x` from `J` and `r`, without forming `JᵀJ` unless `linsolver` is `:cholesky` or `:ldl`.
 
 - `J::Matrix`: a dense system that writes into `J` (with the values it holds); static
   (`StaticArrays`) when `n` is a `Static.StaticInt`, `linsolver` is QR (`:auto` or `:qr`) and
@@ -216,25 +225,24 @@ value ([`fillsbyvalue`](@ref)), the static Hessian system, it is the matrix as a
 getA
 
 """
-    getb(ls) -> AbstractVector
+    zerovector(ls) -> AbstractVector{Float64}
 
-The system's right-hand side `b`, of length `n`. For a Jacobian system it is `Jᵀr`, formed by
-[`gradient!`](@ref).
-"""
-getb
+A zero vector of the system's length `n`, of the type to use for its right-hand side and solution: a new `Vector`, or an
+`SVector` for a value system.
 
+# Example
+```julia
+ls = makehessiansystem([2.0 0.0; 0.0 4.0], :auto)
+x = zerovector(ls)
+solve!(x, ls, [4.0, 8.0], :auto)   # Success; x == [2.0, 2.0]
+```
 """
-    getx(ls) -> AbstractVector
-
-The vector [`solve!`](@ref) writes the solution into, of length `n` (for a value system, the solution
-[`solve!!`](@ref) returned, an `SVector`).
-"""
-getx
+zerovector
 
 """
     zero!(ls)
 
-Prepares the system for a fresh fill, keeping its structure (pattern, workspaces): zeroes `b` and
+Prepares the system for a fresh fill, keeping its structure (pattern, workspaces): zeroes
 any storage that is accumulated into (`A` of a Hessian system), and invalidates everything computed
 from the previous fill. A Jacobian system's `J` and `r` are set by the fill, not accumulated, so they are
 not zeroed; their factorization and column norms are invalidated.
@@ -266,7 +274,7 @@ getr
 """
     gradient!(b, A) -> b
 
-Writes `b = Jᵀr` from the Jacobian storage `A`'s current `J` and `r` (call it with `b = getb(ls)`). For a
+Writes `b = Jᵀr`, the right-hand side a Jacobian system is solved for, from the storage `A`'s current `J` and `r`. For a
 sparse `J` it first checks that the pattern is the one the system was built for, and throws an
 `ArgumentError` if an entry was added.
 """
@@ -281,22 +289,19 @@ Marks the Jacobian storage `A`'s factorization and column norms as out of date. 
 markstale!
 
 """
-    dampen!(ls, λ)
-    dampen!(ls, λ, s)
+    solve!(x, ls, b, linsolver = static(:auto), λ = 0, s = nothing) -> SolveStatus
 
-Records the damping `λI`, or `λ·Diagonal(s)` with `s` in the units of the diagonal of `A` (for a Jacobian
-system, of `JᵀJ`), not squared. The damping is applied only inside [`solve!`](@ref); `A` is left as
-it was filled. Each call replaces the damping set before, scaling included; `dampen!(ls, λ, nothing)`
-is `dampen!(ls, λ)`, and `λ = 0` is undamped.
-"""
-dampen!
+Solves the damped system `(A + λD) x = b` into `x` with the solver `linsolver` (a `Symbol` or a `StaticSymbol`, the one
+the system was built for) and returns a [`SolveStatus`](@ref). `D` is `I`, or `Diagonal(s)` with `s` in the units of the
+diagonal of `A` (for a Jacobian system, of `JᵀJ`), not squared; `λ = 0` is undamped. `x`, `b` and `s` have length `n`, or
+a `DimensionMismatch` is thrown.
 
-"""
-    solve!(ls, linsolver = static(:auto)) -> SolveStatus
+`A` and `b` are left exactly as they are, whether the solve succeeds or fails, and nothing of the damping stays for the
+next solve. `x` may not alias `b`. A Jacobian system is solved for `b = Jᵀr` ([`gradient!`](@ref)) alone: QR and LSMR
+work from the `r` it holds.
 
-Solves the damped system `(A + λD) x = b` into [`getx`](@ref)`(ls)` with the solver `linsolver` (a
-`Symbol` or a `StaticSymbol`, the one the system was built for) and returns a [`SolveStatus`](@ref).
-`A` and `b` are left exactly as they were filled, whether the solve succeeds or fails.
+An implementation of the contract defines the method with all six arguments,
+`solve!(x, ls, b, linsolver::StaticSymbol, λ::Float64, s)`; the shorter forms call it.
 
 # Solvers
 - `:auto` (Cholesky for a static, dense or sparse `A`, CHOLMOD for a sparse one where it has the element type and
@@ -312,9 +317,10 @@ falling back to LU when the matrix is not positive definite (the solve is then r
 
 # Example
 ```julia
-ls = makehessiansystem([2.0 0.0; 0.0 4.0], :auto)
-getb(ls) .= [4.0, 8.0]
-solve!(ls, :cholesky)   # Success; getx(ls) == [2.0, 2.0]
+ls = makehessiansystem([2.0 0.0; 0.0 4.0], :cholesky)
+x = zeros(2)
+solve!(x, ls, [4.0, 8.0], :cholesky)        # Success; x == [2.0, 2.0]
+solve!(x, ls, [4.0, 8.0], :cholesky, 2.0)   # Success; x == [1.0, 4/3]
 ```
 """
 solve!
@@ -345,10 +351,10 @@ to `LinearAlgebra.dot(v, A, v)`.
 quadform
 
 """
-    quadratic_model_change(ls, dx)
+    quadratic_model_change(ls, b, dx)
 
 `dxᵀ A dx / 2 + bᵀ dx` for the undamped system: the change in the quadratic model for a step `dx`
-when `b` is the gradient (negative for a descent step).
+when `b` is the gradient at which `A` is the Hessian (negative for a descent step).
 """
 quadratic_model_change
 
@@ -386,45 +392,50 @@ isfinitesystem
 """
     copy_structure(ls)
 
-A system of the same structure with its own `A` and `b` (contents unspecified; a Jacobian system's copy
-starts with the same `J`), for a trial point. It may share `x` and solver workspaces with `ls`;
+A system of the same structure with its own `A` (contents unspecified; a Jacobian system's copy
+starts with the same `J`), for a trial point. It may share solver workspaces with `ls`;
 filling and solving one never changes the other's next solution.
 """
 copy_structure
 
 """
-    sharex(ls, from)
-
-`ls`, or a copy of it sharing its `A` and `b`, whose [`getx`](@ref) is `getx(from)`.
-"""
-sharex
-
-"""
     zero!!(ls) -> ls
 
 The may-mutate form of [`zero!`](@ref): returns the system prepared for a fresh fill. A mutable system is
-zeroed in place and returned; a value system is returned as a new value with `A` and `b` zero.
+zeroed in place and returned; a value system is returned as a new value with `A` zero.
 """
 zero!!
 
 """
-    dampen!!(ls, λ) -> ls
-    dampen!!(ls, λ, s) -> ls
+    solve!!(x, ls, b, linsolver = static(:auto), λ = 0, s = nothing) -> (x, status::SolveStatus)
 
-The may-mutate form of [`dampen!`](@ref): returns the system with the damping `λI`, or `λ·Diagonal(s)`,
-recorded. A value system holds the scaling in a field of fixed type whichever form set it, so that the
-system's type does not change.
-"""
-dampen!!
-
-"""
-    solve!!(ls, linsolver = static(:auto)) -> (ls, status::SolveStatus)
-
-The may-mutate form of [`solve!`](@ref): returns the system holding the solution of the damped system in
-[`getx`](@ref), and the [`SolveStatus`](@ref). A mutable system is solved in place; a value system
-returns a new value, and after a `NotPositiveDefinite` solve the system as it was.
+The may-mutate form of [`solve!`](@ref): returns the solution and the [`SolveStatus`](@ref). For a mutable system the
+solution is written into `x`, which is returned; for a value system it is a new `SVector`, and after a
+`NotPositiveDefinite` solve the `x` that was given.
 """
 solve!!
+
+"""
+    factorize!!(ls, linsolver = static(:auto)) -> ls
+
+The system with the factor of its undamped `A` ready to reuse, for a caller about to solve one `A` undamped with several
+right-hand sides. The solutions are the same (bit for bit for a dense or sparse system, to rounding for a value system,
+whose factorization is compiled into the code around it), and damped solves do not use it.
+
+A value system is returned with its Cholesky factor (under `:auto`, `:cholesky` and `:ldl`), a value of another type;
+[`sethessian`](@ref) and [`zero!!`](@ref) return one without. Every other system is returned as it is: a dense or
+sparse one built with `keepfactor = static(true)` ([`makehessiansystem`](@ref)) keeps its factor from the first
+undamped solve on, and any other factorizes at each solve.
+
+# Example
+```julia
+ls = sethessian(makehessiansystem(static(2), :auto), SMatrix{2, 2}(2.0, 0.0, 0.0, 4.0))
+ls = factorize!!(ls, :auto)
+x1, status = solve!!(zerovector(ls), ls, SVector(4.0, 8.0), :auto)   # [2.0, 2.0]
+x2, status = solve!!(zerovector(ls), ls, SVector(2.0, 4.0), :auto)   # [1.0, 1.0], no factorization
+```
+"""
+factorize!!
 
 """
     getdiag!!(d, ls) -> d
@@ -436,37 +447,27 @@ system, the squared column norms of `J`), written into `d` when `d` can be writt
 getdiag!!
 
 """
-    setx!!(ls, x) -> ls
-
-Returns the system with its solution [`getx`](@ref) set to `x`, for a caller that forms a step from
-the solution (negates it, say). A mutable system copies `x` into its storage, unless `x` is that storage
-already; a value system returns a new value.
-"""
-setx!!
-
-"""
     fillsbyvalue(ls) -> StaticBool
 
 How the system is filled, as a property of its type: `False()` for a system filled in place, through
-the storage [`getA`](@ref) and [`getb`](@ref) (and [`getJ`](@ref), [`getr`](@ref) for a Jacobian system),
+the storage [`getA`](@ref) (and [`getJ`](@ref), [`getr`](@ref) for a Jacobian system),
 which every mutable system is; `True()` for a value system, the static Hessian system, which is filled
-by [`setsystem`](@ref).
+by [`sethessian`](@ref).
 """
 fillsbyvalue
 
 """
-    setsystem(ls, g, H) -> ls
+    sethessian(ls, H) -> ls
 
-The fill by value: returns the value system `ls` holding the gradient `g` as `b` and the Hessian `H`
-as `A` (its lower triangle, each entry rounded once to the system's element type), with the damping
-and `x` of `ls`. `H` is a static matrix (an `SMatrix`, an `MMatrix` or an `SHermitianCompact`) or any
-matrix of the system's size. Defined only for a system that [`fillsbyvalue`](@ref).
+The fill by value: returns the value system `ls` holding the Hessian `H` as `A` (its lower triangle, each entry rounded
+once to the system's element type), without any factor of an earlier `A`. `H` is a static matrix (an `SMatrix`, an
+`MMatrix` or an `SHermitianCompact`) or any matrix of the system's size. Defined only for a system that
+[`fillsbyvalue`](@ref).
 
 # Example
 ```julia
-ls = makehessiansystem(static(2), :auto)
-ls = setsystem(ls, SVector(4.0, 8.0), SMatrix{2, 2}(2.0, 0.0, 0.0, 4.0))
-ls, status = solve!!(ls, :auto)   # Success; getx(ls) == [2.0, 2.0]
+ls = sethessian(makehessiansystem(static(2), :auto), SMatrix{2, 2}(2.0, 0.0, 0.0, 4.0))
+x, status = solve!!(zerovector(ls), ls, SVector(4.0, 8.0), :auto)   # [2.0, 2.0], Success
 ```
 """
-setsystem
+sethessian

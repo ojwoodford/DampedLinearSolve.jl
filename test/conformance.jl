@@ -9,75 +9,65 @@ const DLS = DampedLinearSolve
 mutable struct BrokenSystem{S} <: AbstractLinearSystem
     inner::S
     broken::Symbol
-    calls::Dict{Symbol, Int}            # dampen! calls of each kind, for the :drift_* faults
-    cache::Base.RefValue{Any}           # the last solution, for :copy_shares_cache
+    calls::Dict{Symbol, Int}            # solves with each kind of damping, for the :drift_* faults
+    seen::Set{Any}                      # the dampings solved with, and
+    cache::Dict{Any, Any}               # their last solutions, for :copy_shares_cache
+    scaling::Any                        # the last scaling, for :scaling_persists
     skip::Bool                          # the next solve! does nothing, for :zero_skips_solve
 end
-BrokenSystem(inner, broken, cache=Ref{Any}(nothing)) = BrokenSystem(inner, broken, Dict{Symbol, Int}(), cache, false)
-BrokenSystem(n::Integer, broken) = BrokenSystem(DLS.DenseLinearSystem{Float64}(zeros(n, n), zeros(n), zeros(n)), broken)
+BrokenSystem(inner, broken, cache=Dict{Any, Any}()) = BrokenSystem(inner, broken, Dict{Symbol, Int}(), Set{Any}(), cache, nothing, false)
+BrokenSystem(n::Integer, broken) = BrokenSystem(DLS.DenseLinearSystem{Float64}(zeros(n, n)), broken)
 DLS.getA(w::BrokenSystem) = DLS.getA(w.inner)
-DLS.getb(w::BrokenSystem) = DLS.getb(w.inner)
-DLS.getx(w::BrokenSystem) = DLS.getx(w.inner)
+DLS.zerovector(w::BrokenSystem) = w.broken === :zerovector_not_zero ? ones(size(DLS.getA(w.inner), 1)) : DLS.zerovector(w.inner)
 DLS.systemeltype(w::BrokenSystem) = DLS.systemeltype(w.inner)
 DLS.conformance_fillb!(w::BrokenSystem, b::AbstractVector) = (DLS.conformance_fillb!(w.inner, b); w)
-function DLS.solve!(w::BrokenSystem, s::StaticSymbol)
-    w.skip && (w.skip = false; return Success)   # as if a factorization from before zero! were reused
-    w.broken === :copy_shares_cache && !isnothing(w.cache[]) && (DLS.getx(w) .= w.cache[]; return Success)
-    status = DLS.solve!(w.inner, s)
-    w.broken === :solve_mutates_A && (w.inner.A[1, 1] += w.inner.lambda)   # leaves damping behind
-    w.broken === :copy_shares_cache && (w.cache[] = copy(DLS.getx(w)))
-    w.broken === :singular_success && return Success
-    return status
-end
-# :drift_<kind>: from the second dampen! call of that kind on, the damping is slightly off
+# :drift_<kind>: from the second solve with that kind of damping on, the damping is slightly off
 function drift(w::BrokenSystem, kind::Symbol, λ)
     w.calls[kind] = get(w.calls, kind, 0) + 1
     return w.broken === Symbol(:drift_, kind) && w.calls[kind] > 1 ? λ + 1e-8 : λ
 end
-function DLS.dampen!(w::BrokenSystem, λ::Real)
-    w.cache[] = nothing
-    λ = drift(w, iszero(λ) ? :undamped : :uniform, λ)
-    w.broken === :dampen_keeps_scaling ? (w.inner.lambda = λ) : DLS.dampen!(w.inner, λ)
-    return w
+function DLS.solve!(x, w::BrokenSystem, b, s::StaticSymbol, λ::Float64, scaling)
+    w.skip && (w.skip = false; fill!(x, 0.0); return Success)   # as if a factorization from before zero! were reused
+    damping = (λ, scaling)
+    w.broken === :copy_shares_cache && damping in w.seen && (x .= w.cache[damping]; return Success)
+    λ = drift(w, isnothing(scaling) ? (iszero(λ) ? :undamped : :uniform) : :scaled, λ)
+    w.broken === :scaling_ignored && (scaling = nothing)
+    w.broken === :scaling_persists && (scaling = w.scaling = something(scaling, w.scaling, Some(nothing)))
+    status = DLS.solve!(x, w.inner, b, s, λ, scaling)
+    w.broken === :solve_mutates_A && (w.inner.A[1, 1] += λ)   # leaves damping behind
+    w.broken === :solve_mutates_b && (b[1] += λ)
+    w.broken === :copy_shares_cache && (push!(w.seen, damping); w.cache[damping] = copy(x))
+    w.broken === :singular_success && return Success
+    return status
 end
-function DLS.dampen!(w::BrokenSystem, λ::Real, s)
-    w.cache[] = nothing
-    λ = drift(w, :scaled, λ)
-    w.broken === :dampen_ignores_scaling ? DLS.dampen!(w.inner, λ) : DLS.dampen!(w.inner, λ, s)
+function DLS.factorize!!(w::BrokenSystem, s::StaticSymbol)
+    w.broken === :factorize_changes_A && (w.inner.A[1, 1] += 1e-3)
     return w
 end
 function DLS.copy_structure(w::BrokenSystem)
-    inner = DLS.copy_structure(w.inner)
-    if w.broken === :copy_aliases_A
-        inner = DLS.DenseLinearSystem{Float64}(w.inner.A, inner.b, inner.x, inner.A_scratch, inner.lambda, inner.scaling)
-    end
-    return BrokenSystem(inner, w.broken, w.broken === :copy_shares_cache ? w.cache : Ref{Any}(nothing))
+    inner = w.broken === :copy_aliases_A ? DLS.DenseLinearSystem{Float64}(w.inner.A) : DLS.copy_structure(w.inner)
+    return BrokenSystem(inner, w.broken, w.broken === :copy_shares_cache ? w.cache : Dict{Any, Any}())
 end
-DLS.sharex(w::BrokenSystem, from) = w.broken === :sharex_copies ? BrokenSystem(DLS.copy_structure(w.inner), w.broken) :
-                                                                   BrokenSystem(DLS.sharex(w.inner, from.inner), w.broken)
 function DLS.zero!(w::BrokenSystem)
-    w.broken === :zero_keeps_b ? fill!(w.inner.A, 0.0) : DLS.zero!(w.inner)
-    w.broken === :zero_skips_solve && (fill!(DLS.getx(w), 0.0); w.skip = true)
+    w.broken === :zero_keeps_A || DLS.zero!(w.inner)
+    w.broken === :zero_skips_solve && (w.skip = true)
     return w
 end
 DLS.dampingfloor(w::BrokenSystem) = w.broken === :floor_zero ? 0.0 : DLS.dampingfloor(w.inner)
 DLS.max_diag(w::BrokenSystem) = w.broken === :max_diag_skips_nan ? maximum(x -> isnan(x) ? 0.0 : abs(x), diag(w.inner.A)) :
                                 w.broken === :max_diag_is_min ? minimum(abs, diag(w.inner.A)) : DLS.max_diag(w.inner)
-DLS.quadratic_model_change(w::BrokenSystem, dx) = DLS.quadratic_model_change(w.inner, dx) + (w.broken === :model_change_offset)
+DLS.quadratic_model_change(w::BrokenSystem, b, dx) = DLS.quadratic_model_change(w.inner, b, dx) + (w.broken === :model_change_offset)
 
 # A system that forwards to another and reports its element type as Float64
 struct ClaimsFloat64{S} <: DLS.AbstractLinearSystem
     inner::S
 end
-for f in (:getA, :getb, :getx, :max_diag, :dampingfloor, :isfinitesystem)
+for f in (:getA, :zerovector, :max_diag, :dampingfloor, :isfinitesystem)
     @eval DLS.$f(w::ClaimsFloat64) = DLS.$f(w.inner)
 end
-DLS.solve!(w::ClaimsFloat64, s) = DLS.solve!(w.inner, s)
-DLS.dampen!(w::ClaimsFloat64, λ::Real) = (DLS.dampen!(w.inner, λ); w)
-DLS.dampen!(w::ClaimsFloat64, λ::Real, sc) = (DLS.dampen!(w.inner, λ, sc); w)
+DLS.solve!(x, w::ClaimsFloat64, b, s::StaticSymbol, λ::Float64, scaling) = DLS.solve!(x, w.inner, b, s, λ, scaling)
 DLS.zero!(w::ClaimsFloat64) = (DLS.zero!(w.inner); w)
 DLS.copy_structure(w::ClaimsFloat64) = ClaimsFloat64(DLS.copy_structure(w.inner))
-DLS.sharex(w::ClaimsFloat64, from) = ClaimsFloat64(DLS.sharex(w.inner, from.inner))
 DLS.systemeltype(::ClaimsFloat64) = Float64
 
 checker_message(make_ls; kwargs...) = try check_linear_system(make_ls; kwargs...); nothing catch e; e end
@@ -90,6 +80,7 @@ checker_message(make_ls; kwargs...) = try check_linear_system(make_ls; kwargs...
             @test check_linear_system(s -> DLS.makehessiansystem(static(n), s); n, linsolvers=solvers) === nothing
             @test check_linear_system(s -> DLS.makehessiansystem(zeros(MMatrix{n, n}), s); n, linsolvers=solvers) === nothing
             @test DLS.makehessiansystem(static(n), :auto) isa DLS.StaticLinearSystem
+            @test check_linear_system(s -> DLS.makehessiansystem(static(n), s; keepfactor=static(true)); n, linsolvers=solvers) === nothing
         end
     end
 
@@ -97,8 +88,9 @@ checker_message(make_ls; kwargs...) = try check_linear_system(make_ls; kwargs...
         for n in (1, 6)
             @test check_linear_system(s -> DLS.makehessiansystem(zeros(n, n), s); n, linsolvers=solvers) === nothing
             # also without the preallocated :ldl workspace
-            @test check_linear_system(() -> DLS.DenseLinearSystem{Float64}(zeros(n, n), zeros(n), zeros(n)); n, linsolvers=solvers) === nothing
+            @test check_linear_system(() -> DLS.DenseLinearSystem{Float64}(zeros(n, n)); n, linsolvers=solvers) === nothing
             @test DLS.makehessiansystem(zeros(n, n), :auto) isa DLS.DenseLinearSystem
+            @test check_linear_system(s -> DLS.makehessiansystem(zeros(n, n), s; keepfactor=static(true)); n, linsolvers=solvers) === nothing
         end
     end
 
@@ -112,6 +104,7 @@ checker_message(make_ls; kwargs...) = try check_linear_system(make_ls; kwargs...
         @test check_linear_system(s -> DLS.makehessiansystem(copy(missing_diag), s); n, linsolvers=solvers) === nothing
         @test check_linear_system(s -> DLS.makehessiansystem(SparseMatrixCSC{Float64, Int32}(pattern), s); n, linsolvers=solvers) === nothing
         @test DLS.makehessiansystem(copy(pattern), :auto) isa DLS.SparseLinearSystem
+        @test check_linear_system(s -> DLS.makehessiansystem(copy(pattern), s; keepfactor=static(true)); n, linsolvers=solvers) === nothing
     end
 
     @testset "Krylov solvers" begin
@@ -141,38 +134,40 @@ checker_message(make_ls; kwargs...) = try check_linear_system(make_ls; kwargs...
         sparse32 = Float32 <: SparseArrays.CHOLMOD.VTypes ? (:auto, :cholesky, :ldl) : (:auto, :ldl)
         @test check_linear_system(s -> DLS.makehessiansystem(zeros(MMatrix{n, n, Float32}), s); n, linsolvers=solvers) === nothing
         @test check_linear_system(s -> DLS.makehessiansystem(zeros(Float32, n, n), s); n, linsolvers=solvers) === nothing
-        @test check_linear_system(() -> DLS.DenseLinearSystem{Float32}(zeros(Float32, n, n), zeros(n), zeros(n)); n, linsolvers=solvers) === nothing
+        @test check_linear_system(() -> DLS.DenseLinearSystem{Float32}(zeros(Float32, n, n)); n, linsolvers=solvers) === nothing
         @test check_linear_system(s -> DLS.makehessiansystem(SparseMatrixCSC{Float32, Int}(pattern), s); n, linsolvers=sparse32) === nothing
         for m in (9, 4)
             @test check_linear_system(s -> DLS.makejacobiansystem(zeros(Float32, m, n), n, s); n, linsolvers=(:auto, :qr, :cholesky, :ldl)) === nothing
         end
         @test check_linear_system(s -> DLS.makejacobiansystem(zeros(Float32, 6, 3), static(3), s); n=3, linsolvers=(:auto, :qr)) === nothing
         # The check is not weakened for Float64: a Float32 system that says it is Float64 fails it
-        err = checker_message(() -> ClaimsFloat64(DLS.DenseLinearSystem{Float32}(zeros(Float32, n, n), zeros(n), zeros(n))); n, linsolvers=(:cholesky,))
+        err = checker_message(() -> ClaimsFloat64(DLS.DenseLinearSystem{Float32}(zeros(Float32, n, n))); n, linsolvers=(:cholesky,))
         @test err isa ErrorException && occursin("round-trip", err.msg)
     end
 
     @testset "The checker catches broken systems" begin
         n = 4
         @test checker_message(() -> BrokenSystem(n, :none); n, linsolvers=solvers) === nothing
-        for (broken, rule, detail) in ((:copy_aliases_A, "copy_structure gives its own A", ""),
+        for (broken, rule, detail) in ((:zerovector_not_zero, "zerovector is a zero Float64 vector of length n", ""),
+                                       (:copy_aliases_A, "copy_structure gives its own A", ""),
                                        (:solve_mutates_A, "solve! leaves A as it was written", ""),
-                                       (:dampen_keeps_scaling, "dampen!(ls, λ) solves (A + λI) x = b", ""),
-                                       (:dampen_ignores_scaling, "dampen!(ls, λ, s) solves (A + λ Diagonal(s)) x = b", ""),
-                                       (:drift_scaled, "dampen! replaces the damping set before (no drift)", "returning to dampen!(ls, λ, s)"),
-                                       (:drift_uniform, "dampen! replaces the damping set before (no drift)", "returning to dampen!(ls, λ) "),
-                                       (:drift_undamped, "dampen! replaces the damping set before (no drift)", "returning to no damping"),
+                                       (:solve_mutates_b, "solve! leaves b as it was written", ""),
+                                       (:scaling_persists, "a solve damped by λ solves (A + λI) x = b", ""),
+                                       (:scaling_ignored, "a solve damped by λ, s solves (A + λ Diagonal(s)) x = b", ""),
+                                       (:drift_scaled, "no damping stays for the next solve (no drift)", "returning to the damping λ, s"),
+                                       (:drift_uniform, "no damping stays for the next solve (no drift)", "returning to the damping λ gave"),
+                                       (:drift_undamped, "no damping stays for the next solve (no drift)", "returning to no damping"),
+                                       (:factorize_changes_A, "", ""),
                                        (:copy_shares_cache, "copy_structure shares nothing a solve corrupts", ""),
-                                       (:sharex_copies, "sharex(trial, ls) aliases x", ""),
-                                       (:model_change_offset, "quadratic_model_change(ls, dx) == dx' A dx / 2 + b' dx", ""),
-                                       (:zero_keeps_b, "zero! zeroes b", ""),
+                                       (:model_change_offset, "quadratic_model_change(ls, b, dx) == dx' A dx / 2 + b' dx", ""),
+                                       (:zero_keeps_A, "zero! zeroes A", ""),
                                        (:zero_skips_solve, "solve! solves A * x = b", "after zero! and refilling"),
                                        (:max_diag_is_min, "max_diag is the largest absolute diagonal entry", ""),
                                        (:max_diag_skips_nan, "max_diag is NaN if a diagonal entry is NaN", ""),
                                        (:floor_zero, "dampingfloor is a relative damping in (0, 1e-6]", ""))
             err = checker_message(() -> BrokenSystem(n, broken); n, linsolvers=(:cholesky,))
             @test err isa ErrorException
-            @test occursin("rule \"$rule\"", err.msg) && occursin(detail, err.msg)
+            @test occursin(isempty(rule) ? "" : "rule \"$rule\"", err.msg) && occursin(detail, err.msg)
         end
         # Jacobian storage: not exact, not accumulated into, and of rank min(m, n)
         for m in (2n, n - 1)
@@ -191,6 +186,6 @@ checker_message(make_ls; kwargs...) = try check_linear_system(make_ls; kwargs...
               occursin("relative", err.msg)
         # the wrong dimension
         err = checker_message(() -> BrokenSystem(n + 1, :none); n, linsolvers=(:auto,))
-        @test err isa ErrorException && occursin("getb has length n", err.msg)
+        @test err isa ErrorException && occursin("zerovector is a zero Float64 vector of length n", err.msg)
     end
 end

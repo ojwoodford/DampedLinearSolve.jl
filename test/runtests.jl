@@ -12,6 +12,7 @@ using Test
     include("conditioning.jl")
     include("conformance.jl")
     include("valuesystem.jl")
+    include("keptfactor.jl")
     include("jacobiansystem.jl")
     include("jacobiannormalsystem.jl")
     include("sparsejacobiansystem.jl")

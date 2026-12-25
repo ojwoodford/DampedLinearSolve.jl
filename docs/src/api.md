@@ -26,8 +26,7 @@ validatelinsolver
 
 ```@docs
 getA
-getb
-getx
+zerovector
 zero!
 getJ
 getr
@@ -35,11 +34,11 @@ gradient!
 markstale!
 ```
 
-## Damping and solving
+## Solving
 
 ```@docs
-dampen!
 solve!
+factorize!!
 SolveStatus
 Success
 NotPositiveDefinite
@@ -62,19 +61,16 @@ systemeltype
 
 ```@docs
 zero!!
-dampen!!
 solve!!
 getdiag!!
-setx!!
 fillsbyvalue
-setsystem
+sethessian
 ```
 
 ## The spare system
 
 ```@docs
 copy_structure
-sharex
 ```
 
 ## Conformance

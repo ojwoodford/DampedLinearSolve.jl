@@ -1,7 +1,9 @@
 !in(@__DIR__, LOAD_PATH) && push!(LOAD_PATH, @__DIR__)
 
 using DampedLinearSolve, SparseArrays, LinearAlgebra, Test, Static
-using DampedLinearSolve: dampen!, Success, NotPositiveDefinite, Indefinite
+using DampedLinearSolve: Success, NotPositiveDefinite, Indefinite
+using DampedLinearSolve: solve!   # explicit: Krylov also exports solve!
+include("problem.jl")
 
 # P2b: a system solved with a solver it was not built for is an internal inconsistency (no user
 # can reach it: a workspace reused with another linsolver is rebuilt). The message says so and
@@ -51,11 +53,11 @@ end
     # B1: a sparse system built for another solver throws an informative error rather than
     # trying to replace the `const` workspace field
     for solver in (:cg, :minres)
-        ls_wrong = DampedLinearSolve.makehessiansystem(copy(A_spd), static(:auto))
+        ls_wrong = hessianproblem(copy(A_spd), static(:auto))
         ls_wrong.b .= b_vec
         @test_throws ArgumentError DampedLinearSolve.solve!(ls_wrong, static(solver))
         mismatch_message(ls_wrong, solver, ":auto or :cholesky")
-        ls_right = DampedLinearSolve.makehessiansystem(copy(A_spd), static(solver))
+        ls_right = hessianproblem(copy(A_spd), static(solver))
         ls_right.b .= b_vec
         @test DampedLinearSolve.solve!(ls_right, static(solver)) == Success
         @test isapprox(ls_right.x, x_exact; rtol=1e-5)
@@ -63,10 +65,10 @@ end
     # P2b: each workspace type names the solver it was built for
     for (built, asked, text) in ((:cg, :minres, ":cg"), (:minres, :cg, ":minres"),
                                  (:cholesky, :cg, ":auto or :cholesky"), (:ldl, :minres, ":auto or :ldl"), (:qr, :minres, ":qr"))
-        ls_other = DampedLinearSolve.makehessiansystem(copy(A_spd), static(built))
+        ls_other = hessianproblem(copy(A_spd), static(built))
         mismatch_message(ls_other, asked, text)
     end
-    ls_odd = DampedLinearSolve.SparseLinearSystem(copy(A_spd), zeros(3), zeros(3), [1, 4, 7], :not_a_workspace)
+    ls_odd = Problem(DampedLinearSolve.SparseLinearSystem(copy(A_spd), [1, 4, 7], :not_a_workspace))
     mismatch_message(ls_odd, :cg, "an unknown solver (workspace type Symbol)")
 
     # M11: sparse CG and MINRES are Jacobi preconditioned, which helps on a badly scaled matrix
@@ -76,7 +78,7 @@ end
     A_sc = sparse(D_sc * T_sc * D_sc)
     b_sc = A_sc * ones(n_sc)
     for solver in (:cg, :minres)
-        ls_sc = DampedLinearSolve.makehessiansystem(copy(A_sc), static(solver))
+        ls_sc = hessianproblem(copy(A_sc), static(solver))
         ls_sc.b .= b_sc
         @test DampedLinearSolve.solve!(ls_sc, static(solver)) == Success
         @test norm(ls_sc.x .- 1) <= 1e-5 * sqrt(n_sc)
@@ -101,7 +103,7 @@ end
 
     for solver in (:cg, :minres)
         # M9: dense Krylov solves use a preallocated workspace
-        ls_dk = DampedLinearSolve.makehessiansystem(copy(A_dense), static(solver))
+        ls_dk = hessianproblem(copy(A_dense), static(solver))
         @test ls_dk.solver_ws isa Krylov.KrylovWorkspace
         ls_dk.b .= b_vec
         @test DampedLinearSolve.solve!(ls_dk, static(solver)) == Success
@@ -121,11 +123,11 @@ end
     end
     # B4: CG reports nonpositive curvature as Indefinite, on both sparse and dense systems
     for H_indef in (copy(A_indef), Matrix(A_indef))
-        ls_indef = DampedLinearSolve.makehessiansystem(H_indef, static(:cg))
+        ls_indef = hessianproblem(H_indef, static(:cg))
         ls_indef.b .= [1.0, 0.0, 0.0]
         @test DampedLinearSolve.solve!(ls_indef, static(:cg)) == Indefinite
         # Damping enough to make it positive definite gives Success
-        dampen!(ls_indef, 10.0)
+        damp!(ls_indef, 10.0)
         @test DampedLinearSolve.solve!(ls_indef, static(:cg)) == Success
         @test isapprox(ls_indef.x, (Matrix(A_indef) + 10I) \ [1.0, 0.0, 0.0]; rtol=1e-6)
     end
@@ -137,36 +139,36 @@ end
 
     if Pardiso.mkl_is_available() || Pardiso.panua_is_available()
         # B1: repeated solves on one system must not try to reassign the const workspace field
-        ls = DampedLinearSolve.makehessiansystem(copy(A_spd), static(:pardiso))
+        ls = hessianproblem(copy(A_spd), static(:pardiso))
         ls.b .= b_vec
         for _ in 1:3
             @test DampedLinearSolve.solve!(ls, static(:pardiso)) == Success
             @test isapprox(ls.x, x_exact; rtol=1e-8)
         end
-        ls_wrong = DampedLinearSolve.makehessiansystem(copy(A_spd), static(:auto))
+        ls_wrong = hessianproblem(copy(A_spd), static(:auto))
         @test_throws ArgumentError DampedLinearSolve.solve!(ls_wrong, static(:pardiso))
         mismatch_message(ls_wrong, :pardiso, ":auto or :cholesky")
         mismatch_message(ls, :cg, ":pardiso")
         # B8: damping changes values only, so the analysed pattern is reused
-        dampen!(ls, 2.0)
+        damp!(ls, 2.0)
         @test DampedLinearSolve.solve!(ls, static(:pardiso)) == Success
         @test isapprox(ls.x, (Matrix(A_spd) + 2I) \ b_vec; rtol=1e-8)
         @test ls.A == A_spd   # damping undone
-        dampen!(ls, 0.0)
+        damp!(ls, 0.0)
         # B8: an indefinite matrix is reported, not silently solved as indefinite
         for H_indef in (copy(A_indef), Matrix(A_indef))
-            ls_indef = DampedLinearSolve.makehessiansystem(H_indef, static(:pardiso))
+            ls_indef = hessianproblem(H_indef, static(:pardiso))
             ls_indef.b .= b_vec
             @test DampedLinearSolve.solve!(ls_indef, static(:pardiso)) == NotPositiveDefinite
-            dampen!(ls_indef, 10.0)
+            damp!(ls_indef, 10.0)
             @test DampedLinearSolve.solve!(ls_indef, static(:pardiso)) == Success
             @test isapprox(ls_indef.x, (Matrix(A_indef) + 10I) \ b_vec; rtol=1e-8)
         end
     else
         # When shared library is not installed, attempting to solve throws an informative error
-        ls = DampedLinearSolve.makehessiansystem(copy(A_spd), static(:pardiso))
+        ls = hessianproblem(copy(A_spd), static(:pardiso))
         @test_throws ErrorException DampedLinearSolve.solve!(ls, static(:pardiso))
-        ls_dense = DampedLinearSolve.makehessiansystem(Matrix(A_spd), static(:pardiso))
+        ls_dense = hessianproblem(Matrix(A_spd), static(:pardiso))
         @test_throws ErrorException DampedLinearSolve.solve!(ls_dense, static(:pardiso))
     end
 
@@ -189,8 +191,7 @@ end
         @testset "$storage, $s, $kind, λ = $lambda" begin
         A = copy(base)
         f!(A)
-        ls = storage === :dense ? DampedLinearSolve.makehessiansystem(zeros(4, 4), s) :
-                                  DampedLinearSolve.makehessiansystem(sparse(ones(4, 4)), s)
+        ls = storage === :dense ? hessianproblem(zeros(4, 4), s) : hessianproblem(sparse(ones(4, 4)), s)
         if storage === :sparse
             ls.A.nzval .= vec(A)
             ls.diag_cache .= diag(A)
@@ -198,7 +199,7 @@ end
             ls.A .= A
         end
         ls.b .= [1.0, 2, 3, 4]
-        dampen!(ls, lambda)
+        damp!(ls, lambda)
         st = DampedLinearSolve.solve!(ls, static(s))   # does not throw
         @test st != Success || all(isfinite, ls.x)
         @test DampedLinearSolve.isfinitesystem(ls) == (kind === :singular)
@@ -214,15 +215,15 @@ end
     b = [1.0, 2.0, 3.0]
     # A dense system built for another solver has no Krylov workspace: the solve allocates its own
     for s in (:cg, :minres)
-        ls = makehessiansystem(copy(A), :auto)
-        getb(ls) .= b
+        ls = hessianproblem(copy(A), :auto)
+        ls.b .= b
         @test ls.solver_ws === nothing
         @test solve!(ls, static(s)) == Success
-        @test getx(ls) ≈ A \ b rtol = 1e-6
+        @test ls.x ≈ A \ b rtol = 1e-6
     end
     # A Jacobian system built for QR is not solved by LSMR
     for J in (ones(4, 2), sparse(ones(4, 2)))
-        ls = makejacobiansystem(J, 2, :auto)
+        ls = jacobianproblem(J, 2, :auto)
         @test_throws ArgumentError solve!(ls, static(:lsmr))
     end
     # J as an operator for LSMR, and its adjoint
@@ -258,28 +259,28 @@ end
     ktol(M) = 4 * sqrt(eps(Float32)) * cond(M)
     allocs(ls, s) = (solve!(ls, s); @allocated solve!(ls, s))
     for s in (:cg, :minres), P in (Float32.(A), sparse(Float32.(A)))
-        ls = makehessiansystem(P, s)
-        @test systemeltype(ls) === Float32 && eltype(getb(ls)) === Float64 && eltype(getx(ls)) === Float64
+        ls = hessianproblem(P, s)
+        @test systemeltype(ls) === Float32 && eltype(ls.b) === Float64 && eltype(ls.x) === Float64
         @test eltype((P isa Matrix ? ls.solver_ws : ls.solver_ws.ws).x) === Float32
-        getb(ls) .= b
+        ls.b .= b
         for (λ, sc) in ((0.0, nothing), (0.37, nothing), (2.9, [1.0 + i / n for i in 1:n]))
-            dampen!(ls, λ, sc)
+            damp!(ls, λ, sc)
             @test solve!(ls, s) == Success
             Ad = A + λ * (isnothing(sc) ? I : Diagonal(sc))
-            @test norm(getx(ls) - Ad \ b) / norm(Ad \ b) <= ktol(Ad)
+            @test norm(ls.x - Ad \ b) / norm(Ad \ b) <= ktol(Ad)
         end
         @test getA(ls) == P   # the damping is restored
         @test allocs(ls, static(s)) == 0
     end
     for P in (Float32.(J), sparse(Float32.(J)))
-        ls = makejacobiansystem(P, n, :lsmr)
+        ls = jacobianproblem(P, n, :lsmr)
         @test systemeltype(ls) === Float32 && eltype(ls.solver_ws.ws.x) === Float32 && eltype(getr(getA(ls))) === Float64
-        getJ(getA(ls)) .= P; getr(getA(ls)) .= r; gradient!(getb(ls), getA(ls)); markstale!(getA(ls))
+        getJ(getA(ls)) .= P; getr(getA(ls)) .= r; gradient!(ls.b, getA(ls)); markstale!(getA(ls))
         for (λ, sc) in ((0.0, nothing), (0.37, [1.0 + i / n for i in 1:n]))
-            dampen!(ls, λ, sc)
+            damp!(ls, λ, sc)
             @test solve!(ls, :lsmr) == Success
             Ad = J' * J + λ * (isnothing(sc) ? I : Diagonal(sc))
-            @test norm(getx(ls) - Ad \ (J' * r)) / norm(Ad \ (J' * r)) <= ktol(Ad)
+            @test norm(ls.x - Ad \ (J' * r)) / norm(Ad \ (J' * r)) <= ktol(Ad)
         end
         @test allocs(ls, static(:lsmr)) == 0
     end

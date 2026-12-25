@@ -1,17 +1,18 @@
 using DampedLinearSolve, LinearAlgebra, Static, Random, Test
-using DampedLinearSolve: dampen!, zero!, copy_structure, sharex, quadratic_model_change, Success, NotPositiveDefinite, check_linear_system
+using DampedLinearSolve: zero!, copy_structure, quadratic_model_change, Success, NotPositiveDefinite, check_linear_system
 const DLS = DampedLinearSolve
-using DampedLinearSolve: getA, getb, getx, solve!   # explicit: Krylov, loaded by other test files, also exports solve!
+using DampedLinearSolve: getA, solve!   # explicit: Krylov, loaded by other test files, also exports solve!
 
 # How an optimizer fills a Jacobian system: the linearization writes J and r, then b = Jᵀr is formed and
 # what was computed from the old J and r is invalidated
 include("jacobianfill.jl")
+include("problem.jl")
 
 # J2, J3: DenseJacobianLinearSystem, A = JᵀJ held implicitly, solved by QR of J
 
 # A Jacobian system holding J and r, with b = Jᵀr, ready to solve
 function jacobian_system(J, r)
-    ls = DLS.DenseJacobianLinearSystem(copy(J))
+    ls = Problem(DLS.DenseJacobianLinearSystem(copy(J)))
     ls.A.r .= r
     mul!(ls.b, J', r)
     DLS.markstale!(ls.A)
@@ -34,10 +35,10 @@ function conditioned_jacobian(m, n, c; seed=1)
 end
 
 # Measured in functions: at testset top level Julia 1.10 boxes the captured variables
-jacobian_damped(ls) = (dampen!(ls, 0.7); solve!(ls, static(:auto)))
-jacobian_scaled(ls, s) = (dampen!(ls, 0.7, s); solve!(ls, static(:qr)))
-jacobian_undamped(ls) = (DLS.markstale!(getA(ls)); dampen!(ls, 0.0); solve!(ls, static(:auto)))
-jacobian_relinearize(ls, w, x) = (zero!(ls); w(getb(ls), getA(ls), x))
+jacobian_damped(ls) = (damp!(ls, 0.7); solve!(ls, static(:auto)))
+jacobian_scaled(ls, s) = (damp!(ls, 0.7, s); solve!(ls, static(:qr)))
+jacobian_undamped(ls) = (DLS.markstale!(getA(ls)); damp!(ls, 0.0); solve!(ls, static(:auto)))
+jacobian_relinearize(ls, w, x) = (zero!(ls); w(ls.b, getA(ls), x))
 # Measured through a function barrier: at testset scope Julia 1.10 boxes the Float64 result (16 bytes)
 jacobian_quadform_allocations(A, v) = @allocated DLS.quadform(A, v)
 jacobian_model(ls, v) = DLS.quadform(getA(ls), v) + quadratic_model_change(ls, v) + DLS.max_diag(ls)
@@ -59,7 +60,7 @@ allocations(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f
         ls = makejacobiansystem(J, 3, :auto)
         @test ls isa DLS.DenseJacobianLinearSystem && DLS.getA(ls).J === J
         ls = makejacobiansystem(7, 3, :auto)
-        @test size(DLS.getA(ls).J) == (7, 3) && length(DLS.getA(ls).r) == 7 && length(getb(ls)) == 3 && length(getx(ls)) == 3
+        @test size(DLS.getA(ls).J) == (7, 3) && length(DLS.getA(ls).r) == 7 && zerovector(ls) == zeros(3)
     end
 
     @testset "solve! against (JᵀJ + λD) \\ Jᵀr, well and ill conditioned" begin
@@ -72,14 +73,14 @@ allocations(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f
             for λ in (0.0, 1e-8, 1e-3, 0.5, 30.0)
                 for sc in (nothing, s)
                     λ == 0 && !isnothing(sc) && continue
-                    isnothing(sc) ? dampen!(ls, λ) : dampen!(ls, λ, sc)
+                    isnothing(sc) ? damp!(ls, λ) : damp!(ls, λ, sc)
                     @test solve!(ls, static(:auto)) == Success
                     xref = reference_solve(J, r, λ, sc)
                     # backward-stable QR: error bounded by cond(J)·eps for the consistent part, and
                     # cond(J)²·eps times the relative residual for the rest
-                    @test norm(getx(ls) - xref) <= 1e-12 * c * (1 + 1e-3 * c) * norm(xref)
+                    @test norm(ls.x - xref) <= 1e-12 * c * (1 + 1e-3 * c) * norm(xref)
                     # J, r and g are left as written
-                    @test DLS.getA(ls).J == J && DLS.getA(ls).r == r && getb(ls) == g
+                    @test DLS.getA(ls).J == J && DLS.getA(ls).r == r && ls.b == g
                 end
             end
             # every solve after the first reused the one QR of [J r]
@@ -87,9 +88,9 @@ allocations(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f
             @test solve!(ls, :qr) == Success && DLS.getA(ls).ws.nfactor == 1
             # writing J again (zero! or the linearization wrapper) refactors
             DLS.zero!(ls)
-            JacobianFill((r_, J_, x) -> (r_ .= r; J_ .= J; 0.0))(getb(ls), DLS.getA(ls), nothing)
-            @test getb(ls) ≈ g
-            dampen!(ls, 0.5); solve!(ls, :auto)
+            JacobianFill((r_, J_, x) -> (r_ .= r; J_ .= J; 0.0))(ls.b, DLS.getA(ls), nothing)
+            @test ls.b ≈ g
+            damp!(ls, 0.5); solve!(ls, :auto)
             @test DLS.getA(ls).ws.nfactor == 2
         end
     end
@@ -100,10 +101,10 @@ allocations(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f
         xtrue = collect(1.0:6.0)
         r = J * xtrue
         ls = jacobian_system(J, r)
-        dampen!(ls, 0.0)
+        damp!(ls, 0.0)
         @test solve!(ls, :auto) == Success
-        err_qr = norm(getx(ls) - xtrue) / norm(xtrue)
-        dense = DLS.DenseLinearSystem{Float64}(J' * J, J' * r, zeros(6))
+        err_qr = norm(ls.x - xtrue) / norm(xtrue)
+        dense = Problem(DLS.DenseLinearSystem{Float64}(J' * J), J' * r)
         status = solve!(dense, :cholesky)
         err_ne = status == Success ? norm(dense.x - xtrue) / norm(xtrue) : Inf
         @test err_qr < 1e-4
@@ -117,28 +118,28 @@ allocations(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f
             J[:, n] = J[:, 1]                       # a duplicated column
             r = randn(rng, m)
             ls = jacobian_system(J, r)
-            dampen!(ls, 0.0)
+            damp!(ls, 0.0)
             @test solve!(ls, :auto) == NotPositiveDefinite
-            dampen!(ls, 1e-6)
+            damp!(ls, 1e-6)
             @test solve!(ls, :auto) == Success
-            @test norm(getx(ls) - reference_solve(J, r, 1e-6)) <= 1e-6 * norm(reference_solve(J, r, 1e-6))
+            @test norm(ls.x - reference_solve(J, r, 1e-6)) <= 1e-6 * norm(reference_solve(J, r, 1e-6))
             @test DLS.getA(ls).J == J && DLS.getA(ls).r == r
         end
         # m < n: rank deficient by construction
         J = randn(rng, 3, 5); r = randn(rng, 3)
         ls = jacobian_system(J, r)
-        dampen!(ls, 0.0)
+        damp!(ls, 0.0)
         @test solve!(ls, :auto) == NotPositiveDefinite
         for λ in (1e-4, 1.0)
-            dampen!(ls, λ)
+            damp!(ls, λ)
             @test solve!(ls, :auto) == Success
-            @test getx(ls) ≈ reference_solve(J, r, λ) rtol=1e-8
+            @test ls.x ≈ reference_solve(J, r, λ) rtol=1e-8
         end
         # an all-zero J (as after zero!)
         ls = jacobian_system(zeros(4, 2), ones(4))
         @test solve!(ls, :auto) == NotPositiveDefinite
-        dampen!(ls, 1.0)
-        @test solve!(ls, :auto) == Success && getx(ls) == zeros(2)
+        damp!(ls, 1.0)
+        @test solve!(ls, :auto) == Success && ls.x == zeros(2)
     end
 
     @testset "Non-finite input gives a non-Success status and a non-finite x" begin
@@ -147,10 +148,10 @@ allocations(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f
                              (J, setindex!(copy(r), NaN, 3)), (J, setindex!(copy(r), -Inf, 1)))
             ls = jacobian_system(Jbad, rbad)
             for λ in (0.0, 1.0)
-                dampen!(ls, λ)
+                damp!(ls, λ)
                 status = solve!(ls, :auto)
                 @test status != Success
-                @test !all(isfinite, getx(ls))
+                @test !all(isfinite, ls.x)
             end
         end
         ls = jacobian_system(setindex!(copy(J), NaN, 1, 3), r)
@@ -169,16 +170,11 @@ allocations(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f
         @test quadratic_model_change(ls, v) ≈ dot(J' * r, v) + 0.5 * sum(abs2, J * v)
         @test size(A) == (4, 4)
         trial = copy_structure(ls)
-        @test getx(trial) === getx(ls)
-        @test DLS.getA(trial).J !== A.J && DLS.getA(trial).r !== A.r && getb(trial) !== getb(ls) && DLS.getA(trial).ws !== A.ws
-        other = DLS.DenseJacobianLinearSystem(9, 4)
-        shared = sharex(other, ls)
-        @test getx(shared) === getx(ls) && DLS.getA(shared) === DLS.getA(other) && getb(shared) === getb(other)
-        @test sharex(shared, ls) === shared
-        # zero! leaves J and r as resjac! wrote them (Z1), zeroes b, and invalidates the caches
+        @test DLS.getA(trial).J !== A.J && DLS.getA(trial).r !== A.r && DLS.getA(trial).ws !== A.ws
+        # zero! leaves J and r as resjac! wrote them (Z1), and invalidates the caches
         A.ws.stale = false; A.ws.normsstale = false
-        zero!(ls)
-        @test A.J == J && A.r == r && all(iszero, getb(ls)) && A.ws.stale && A.ws.normsstale
+        zero!(ls.ls)
+        @test A.J == J && A.r == r && A.ws.stale && A.ws.normsstale
         @test_throws ArgumentError solve!(ls, :cholesky)
         @test_throws ArgumentError solve!(ls, :ldl)
     end
@@ -224,20 +220,20 @@ allocations(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f
         @test getA(trial).ws.scratch === getA(ls).ws.scratch
         @test getA(trial).ws !== getA(ls).ws && getA(trial).ws.token != getA(ls).ws.token
         @test getA(trial).ws.colnorm2 !== getA(ls).ws.colnorm2
-        getA(trial).J .= J2; getA(trial).r .= r2; mul!(getb(trial), J2', r2); DLS.markstale!(getA(trial))
+        getA(trial).J .= J2; getA(trial).r .= r2; mul!(trial.b, J2', r2); DLS.markstale!(getA(trial))
         # solve one, then the other, then the first again: each refactors only when the scratch
         # holds the other's factorization, and every solution is that of its own J
         for λ in (0.0, 0.3)
-            dampen!(ls, λ); dampen!(trial, λ)
-            @test solve!(ls, :auto) == Success && getx(ls) ≈ reference_solve(J1, r1, λ)
-            x1 = copy(getx(ls))
-            @test solve!(trial, :auto) == Success && getx(trial) ≈ reference_solve(J2, r2, λ)
-            @test solve!(ls, :auto) == Success && getx(ls) == x1
+            damp!(ls, λ); damp!(trial, λ)
+            @test solve!(ls, :auto) == Success && ls.x ≈ reference_solve(J1, r1, λ)
+            x1 = copy(ls.x)
+            @test solve!(trial, :auto) == Success && trial.x ≈ reference_solve(J2, r2, λ)
+            @test solve!(ls, :auto) == Success && ls.x == x1
         end
         nf1, nf2 = getA(ls).ws.nfactor, getA(trial).ws.nfactor
         @test nf1 == 3 && nf2 == 2     # ls: first solve, after trial (λ = 0), after trial (λ = 0.3); trial: once per λ
         # repeated solves of the same system reuse its factorization
-        dampen!(ls, 0.7); solve!(ls, :auto); dampen!(ls, 0.0); solve!(ls, :auto)
+        damp!(ls, 0.7); solve!(ls, :auto); damp!(ls, 0.0); solve!(ls, :auto)
         @test getA(ls).ws.nfactor == nf1
         # the column norms are each system's own
         @test DLS.max_diag(ls) ≈ maximum(sum(abs2, J1; dims=1)) && DLS.max_diag(trial) ≈ maximum(sum(abs2, J2; dims=1))

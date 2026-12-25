@@ -9,18 +9,19 @@ storage (BlockLinearSystems.jl does, for its Schur and QR-eliminated systems: se
 
 ## The problems
 
-A system holds a symmetric matrix `A`, a vector `b` and a solution `x`, all of dimension `n`, and a
-damping `λ ≥ 0` with an optional diagonal scaling `s`. A solve computes
+A system holds a symmetric matrix `A` of dimension `n`. A solve takes a right-hand side `b`, a damping `λ ≥ 0`
+and an optional diagonal scaling `s`, and computes
 
 ```math
 x = (A + λD)^{-1} b, \qquad D = I \text{ or } D = \operatorname{Diagonal}(s).
 ```
 
-An optimizer fills `A` with the Hessian `H` (or its approximation) and `b` with the gradient `g`, so
+The vectors and the damping are the caller's, not the system's: it is the matrix, with what is needed to solve it.
+An optimizer fills `A` with the Hessian `H` (or its approximation) and solves for `b = g`, the gradient, so
 that `−x` is the damped Newton step of `(H + λD) Δ = −g`.
 
 A *Jacobian* system holds a Jacobian `J` (`m × n`) and a residual `r` (length `m`) instead, and stands for
-`A = JᵀJ` and `b = Jᵀr` without forming `JᵀJ`. Its solve is the solution of the damped least-squares
+`A = JᵀJ`, to be solved for `b = Jᵀr`, without forming `JᵀJ`. Its solve is the solution of the damped least-squares
 problem
 
 ```math
@@ -39,6 +40,8 @@ The system applies the damping it is given; it never chooses it.
   `makehessiansystem(n, linsolver)`: a system of `n` variables with no prototype, static (stack
   allocated, `StaticArrays`) when `n` is a `Static.StaticInt`, dense when it is an `Int`. The caller
   decides between the two by the type of `n`.
+  With the keyword `keepfactor = static(true)` a dense or sparse system has room for the factorization of its
+  undamped `A` (see [Solving one matrix several times](#Solving-one-matrix-several-times)).
 - `makejacobiansystem(J, n, linsolver)`: a Jacobian system built from a Jacobian prototype `J` (a
   `Matrix`, a `SparseMatrixCSC{T, Int}`, or an integer number of residuals `m`) and `n`
   variables. With a static `n`, a dense `J` and a QR solver, the system is static when `m·n` is small.
@@ -59,60 +62,57 @@ Construction may allocate; nothing after it does (see [Allocation](#Allocation))
 ## Mutable systems and value systems
 
 A system is either a mutable object or an immutable value. Every function below that changes a system
-has a *may-mutate* form, spelled with `!!`, that returns the system, and a caller that uses the `!!` forms
+or a vector has a *may-mutate* form, spelled with `!!`, that returns it, and a caller that uses the `!!` forms
 and what they return works with both:
 
 | `!` form | may-mutate form |
 |---|---|
 | `zero!(ls)` | `ls = zero!!(ls)` |
-| `dampen!(ls, λ)`, `dampen!(ls, λ, s)` | `ls = dampen!!(ls, λ)`, `ls = dampen!!(ls, λ, s)` |
-| `status = solve!(ls, linsolver)` | `ls, status = solve!!(ls, linsolver)` |
+| `status = solve!(x, ls, b, linsolver, λ, s)` | `x, status = solve!!(x, ls, b, linsolver, λ, s)` |
 | `getdiag!(d, ls)` | `d = getdiag!!(d, ls)` |
-| writing `getx(ls)` | `ls = setx!!(ls, x)` |
-| writing `getA(ls)` and `getb(ls)` | `ls = setsystem(ls, g, H)`, for a value system |
+| writing `getA(ls)` | `ls = sethessian(ls, H)`, for a value system |
 
 - A **mutable system** (every dense, sparse and Jacobian system, and every system of another package) implements
   the `!` forms. The generic `!!` methods call them and return the same object, so such a system needs no
   method of its own for the `!!` forms.
 - A **value system**, the static Hessian system, implements the `!!` forms only, each returning a new value;
   its `!` forms are not defined, so that a caller that ignores a return cannot silently keep a stale
-  system. A failed solve (`NotPositiveDefinite`) returns the system as it was.
-- `sharex` and `copy_structure` already return their result, and keep their names.
+  system. Its `b` and `x` are `SVector`s, and a failed solve (`NotPositiveDefinite`) returns the `x` it was given.
+- `copy_structure` already returns its result, and keeps its name.
 
 Which kind a system is, and so how it is filled, is a property of its type: `fillsbyvalue(ls)` is `False()` for a
 system filled in place and `True()` for one filled by value.
 
 ## Filling
 
-- `getA(ls)`, `getb(ls)` and `getx(ls)` return the storage of `A`, `b` and `x`. `b` and `x` are
-  vectors of length `n`. `getA(ls)` is whatever the system stores `A` as: a `Matrix`, a
-  `SparseMatrixCSC`, or a storage type of the system's own. For a value system they are values:
-  `A` an `SHermitianCompact` (the lower triangle), `b` and `x` `SVector`s.
-- A value system is filled by `setsystem(ls, g, H)`, which returns the system holding `g` as `b` and `H`
-  (its lower triangle, rounded to the system's element type) as `A`, keeping its damping and `x`.
+- `getA(ls)` returns the storage of `A`, whatever the system stores it as: a `Matrix`, a
+  `SparseMatrixCSC`, or a storage type of the system's own. For a value system it is a value, an
+  `SHermitianCompact` (the lower triangle).
+- `zerovector(ls)` returns a new zero vector of length `n` of the type to use for `b` and `x`.
+- A value system is filled by `sethessian(ls, H)`, which returns the system holding `H` (its lower triangle,
+  rounded to the system's element type) as `A`.
 - `zero!(ls)` prepares the system for a fresh fill, keeping its structure (pattern, workspaces). It
-  zeroes `b` and any storage that is accumulated into (`A` of a Hessian system), and invalidates
+  zeroes any storage that is accumulated into (`A` of a Hessian system), and invalidates
   everything computed from the previous fill (a factorization, the column norms).
-- A mutable Hessian system is filled by writing `getA(ls)` and `getb(ls)` (typically adding into them
-  after `zero!`).
+- A mutable Hessian system is filled by writing `getA(ls)` (typically adding into it after `zero!`).
 - A Jacobian system's storage `A = getA(ls)` holds `getJ(A)` and `getr(A)`, which are *set*, not
   accumulated: `zero!` does not zero them. After writing them, the caller calls
-  `gradient!(getb(ls), A)`, which forms `b = Jᵀr` (and, for a sparse `J`, checks that its pattern is
+  `gradient!(b, A)`, which forms the `b = Jᵀr` it is solved for (and, for a sparse `J`, checks that its pattern is
   the one the system was built for), and `markstale!(A)`, which invalidates the factorization and the
   column norms. Code that writes `J` or `r` must call `markstale!` (or `zero!`) before the next solve.
 
-## Damping
-
-- `dampen!(ls, λ)` records the damping `λI`; `dampen!(ls, λ, s)` records `λ·Diagonal(s)`, with `s` in
-  the units of the diagonal of `A` (for a Jacobian system, of `JᵀJ`: the squared column norms), not
-  squared. `dampen!(ls, λ, nothing)` is `dampen!(ls, λ)`. Each call replaces the damping set before,
-  scaling included, so returning to an earlier damping gives the identical `x`; `λ = 0` is undamped.
-- The damping is applied only inside `solve!`. `A` and `b` are left exactly as they were filled,
-  whether the solve succeeds or fails, so a caller can solve the same fill at several dampings.
-
 ## Solving
 
-`solve!(ls, linsolver)` solves the damped system into `getx(ls)` and returns a `SolveStatus`:
+`solve!(x, ls, b, linsolver, λ, s)` solves `(A + λD) x = b` into `x` and returns a `SolveStatus`:
+
+- `λ` is `0` (undamped) when left out, and `D` is `I`, or `Diagonal(s)` with `s` in the units of the diagonal of
+  `A` (for a Jacobian system, of `JᵀJ`: the squared column norms), not squared. `linsolver` is `:auto` when left out.
+- The damping is an argument of the solve and of nothing else. `A` and `b` are left exactly as they were, whether the
+  solve succeeds or fails, so a caller can solve the same fill at several dampings, and returning to an earlier one
+  gives the identical `x`.
+- `x`, `b` and `s` have length `n` (a `DimensionMismatch` otherwise); `x` does not alias `b`.
+- A Jacobian system is solved for `b = Jᵀr` of the `J` and `r` it holds, and no other: QR and LSMR work from `r`, the
+  normal equations from `b`.
 
 | Status | Meaning |
 |---|---|
@@ -123,15 +123,27 @@ system filled in place and `True()` for one filled by value.
 An optimizer treats anything but `Success` as a failed solve and raises the damping; a status of
 `Indefinite` lets it tell negative curvature from a factorization that failed.
 
+### Solving one matrix several times
+
+A caller that solves one undamped `A` for several `b` can have its factorization kept: `ls = factorize!!(ls, linsolver)`
+returns the system ready for that. A value system is returned with its factor, as a value of another type, which
+`sethessian` and `zero!!` drop. A dense or sparse system is returned as it is: built with `keepfactor = static(true)`, it
+stores the factorization at the first undamped solve and drops it at `zero!`; built without, it factorizes every time, as
+does every system under a solver whose factorization is not kept (see [the solvers](solvers.md)). Damped solves neither
+use nor replace the factor, a failed factorization is not kept, `copy_structure` gives a system without one, and the
+solutions are those of a system newly filled with the same `A`: bit for bit for a dense or sparse system, and to rounding
+for a static one (StaticArrays' Cholesky is written with `muladd`, which the compiler fuses or not according to the code
+around it).
+
 ## Queries on the undamped system
 
-These read the system as filled, whatever damping is recorded:
+These read the system as filled, undamped:
 
 - `max_diag(ls)`: the largest absolute diagonal entry of `A` (`NaN` if a diagonal entry is `NaN`).
 - `getdiag!(d, ls)`: writes the diagonal of `A` into `d` (for a Jacobian system the squared column norms
   of `J`) and returns `d`.
 - `quadform(getA(ls), v)`: `vᵀ A v` (for a Jacobian system `‖J v‖²`).
-- `quadratic_model_change(ls, dx)`: `dxᵀ A dx / 2 + bᵀ dx`, the change in the quadratic model for a
+- `quadratic_model_change(ls, b, dx)`: `dxᵀ A dx / 2 + bᵀ dx`, the change in the quadratic model for a
   step `dx`.
 - `dampingfloor(ls)`: the smallest damping the solver resolves, relative to the diagonal: about
   `eps(T)` for a factorization of `A + λD` (including the normal equations of a dense Jacobian
@@ -230,11 +242,9 @@ public switch.
 An optimizer that evaluates a trial point keeps a second system and swaps the two when the trial is
 accepted:
 
-- `copy_structure(ls)` returns a system of the same structure with its own `A` and `b` (contents
-  unspecified; a Jacobian system's copy starts with the same `J`). It may share `x` and solver workspaces
-  with `ls`, provided each solve is self-contained: filling and solving one never changes the other's
-  next solution.
-- `sharex(ls, from)` returns `ls`, or a copy of it sharing its `A` and `b`, whose `x` is `getx(from)`.
+`copy_structure(ls)` returns a system of the same structure with its own `A` (contents unspecified; a Jacobian
+system's copy starts with the same `J`). It may share solver workspaces with `ls`, provided each solve is
+self-contained: filling and solving one never changes the other's next solution.
 
 ## Solvers
 
@@ -251,7 +261,7 @@ accepted:
 
 ## Allocation
 
-Nothing allocates after construction: filling, damping, solving, the queries and `sharex`. The
+Nothing allocates after construction: filling, solving and the queries. The
 exceptions are inside libraries that offer no preallocated route: SuiteSparse's CHOLMOD, SPQR and
 sparse QR allocate their working memory per factorization (on Julia 1.10, also the CHOLMOD solve);
 `:pardiso` on a dense system builds a sparse copy per solve; a Krylov solve of a dense system built for
@@ -261,9 +271,9 @@ another solver allocates its workspace.
 
 `check_linear_system(make_ls; n, linsolvers)` builds systems with `make_ls`, drives them through the
 `!!` forms, fills them by whichever filling their type states (in place through the conformance hooks
-`conformance_fill!` and `conformance_fillb!`, or by value through `setsystem`), reads them through
+`conformance_fill!` and `conformance_fillb!`, or by value through `sethessian`), reads them through
 `conformance_matrix` and `conformance_traits`, and checks every rule on this page that can be checked from outside: solutions
-against a dense reference, damping replaced and not accumulated, `A` and `b` untouched by a solve, the
+against a dense reference, nothing of one solve's damping left for the next, `A` and `b` untouched by a solve, the
 spare system independent, the queries, `zero!`, and indefinite matrices. It throws naming the first
 rule broken. A system of element type `T` is held to the same rules, with the tolerances on its solutions in
 proportion to `eps(T)`: those stated, for `Float64`.

@@ -16,14 +16,14 @@ using DampedLinearSolve
 
 H = [4.0 1.0; 1.0 3.0]
 ls = makehessiansystem(H, :cholesky)    # a dense system that writes into H
-getb(ls) .= [1.0, 2.0]                 # the gradient g
-dampen!(ls, 0.5)                       # λ = 0.5, D = I; H itself is not changed
-solve!(ls, :cholesky)                  # Success: getx(ls) == (H + 0.5I) \ g, the step is -getx(ls)
+g = [1.0, 2.0]                          # the gradient
+x = zerovector(ls)
+solve!(x, ls, g, :cholesky, 0.5)        # Success: x == (H + 0.5I) \ g, the step is -x; H itself is not changed
 
 jac = makejacobiansystem(20, 2, :auto)     # 20 residuals, 2 variables: QR of J, A = JᵀJ never formed
 ```
 
-The contract every system meets (construction, filling, damping, the solve and its statuses, the
+The contract every system meets (construction, filling, the damped solve and its statuses, the
 queries, the spare system) is in the documentation, with the solvers each system takes and a guide
 to implementing it for your own storage. BlockLinearSystems.jl implements it for its Schur and
 QR-eliminated systems; SecondOrderOptimization.jl is built on it.
@@ -36,9 +36,8 @@ provides; this package provides exactly that, and little else. Compared with Lin
 documented for its version 5.18.3:
 
 - **Damping inside the solve.** An optimizer solves the same matrix at several dampings `λ`, with
-  `D = I` or a diagonal scaling, and must keep the matrix it filled. Here `dampen!(ls, λ)` or
-  `dampen!(ls, λ, s)` records the damping and `solve!` applies it to a copy or restores it, so `A` is
-  left as filled. LinearSolve.jl documents no damping or regularization parameter; its shifted-system
+  `D = I` or a diagonal scaling, and must keep the matrix it filled. Here the damping is an
+  argument, `solve!(x, ls, b, linsolver, λ, s)`, applied to a copy or restored, so `A` is left as filled. LinearSolve.jl documents no damping or regularization parameter; its shifted-system
   support is for the operator `J − M/γ` with a dense `J` (`update_gamma!`), and otherwise a new matrix
   is assigned to the cache, which refactorizes it.
 - **A status that tells indefinite from failed.** `solve!` returns `Success`, `NotPositiveDefinite`
@@ -56,8 +55,7 @@ documented for its version 5.18.3:
   optimizer is written once. LinearSolve.jl solves rectangular systems in the least-squares sense,
   by QR, SVD or LSMR, as a different problem from the square one.
 - **A spare system for trial points.** `copy_structure` gives a system of the same structure with its
-  own storage, sharing workspaces where that is safe, and `sharex` lets two systems share a solution
-  vector, so an optimizer can linearize at a trial point and swap.
+  own storage, sharing workspaces where that is safe, so an optimizer can linearize at a trial point and swap.
 - **No allocation per solve.** Workspaces (pivots, LAPACK work arrays, symbolic analyses, Krylov
   vectors) are built once, with the system; the exceptions are inside SuiteSparse. LinearSolve.jl
   caches factorizations and documents allocation-free repeated solves for some of its algorithms.

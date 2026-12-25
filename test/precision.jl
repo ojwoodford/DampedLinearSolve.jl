@@ -1,5 +1,6 @@
 using DampedLinearSolve, SparseArrays, StaticArrays, LinearAlgebra, Test, Static
 const DLS = DampedLinearSolve
+include("problem.jl")
 
 # A Float32 system: its matrix (and every copy and factorization of it) in Float32; b, x, the damping and every query in
 # Float64. Solutions are compared with a Float64 dense solve of the Float64 matrix, to a tolerance in units of
@@ -9,7 +10,8 @@ sp_matrix(n) = (M = [sin(1.7 * (i + j) + 0.3 * i * j) for i in 1:n, j in 1:n]; M
 sp_rhs(n) = [cos(1.3 * i) for i in 1:n]
 sp_tol(A) = 8 * size(A, 1) * eps(Float32) * cond(A)
 sp_relerr(x, y) = norm(x - y) / norm(y)
-sp_allocs(ls, s) = (solve!!(ls, s); @allocated solve!!(ls, s))
+sp_allocs(ls, s) = (solve!(ls, s); @allocated solve!(ls, s))
+sp_static_allocs(ls, b, s) = (solve!!(zero(b), ls, b, s); @allocated solve!!(zero(b), ls, b, s))
 
 # The solvers that offer Float32 for each kind of Hessian system, on this Julia version
 const SP_SPARSE32 = Float32 <: SparseArrays.CHOLMOD.VTypes
@@ -21,13 +23,11 @@ sp_damped(A, λ, s) = A + λ * (isnothing(s) ? I : Diagonal(s))
 
 function sp_check_solves(ls, s, A64, b)
     for (λ, sc) in SP_DAMPINGS
-        ls = dampen!!(ls, λ, sc)
-        ls, status = solve!!(ls, s)
+        x, status = solve!!(zero(b), ls, b, s, λ, sc)
         @test status == Success
         ref = sp_damped(A64, λ, sc) \ b
-        @test sp_relerr(getx(ls), ref) <= sp_tol(sp_damped(A64, λ, sc))
+        @test sp_relerr(x, ref) <= sp_tol(sp_damped(A64, λ, sc))
     end
-    return ls
 end
 
 @testset "precision.jl: Hessian systems" begin
@@ -41,42 +41,39 @@ end
                 @test ls isa DLS.StaticLinearSystem{SP_N, Float32, DLS.trianglesize(SP_N)}
                 # a value of its own: an MMatrix prototype is not its storage
                 H isa MMatrix && @test getA(ls) !== H && getA(ls) isa SHermitianCompact{SP_N, Float32}
-                @test eltype(getA(ls)) === Float32 && eltype(getb(ls)) === Float64 && eltype(getx(ls)) === Float64
-                @test ls.lambda isa Float64
-                ls = setsystem(ls, b, A32)
-                @test getA(ls) == A32 && getb(ls) == b
-                sp_check_solves(ls, static(s), A64, b)
-                @test sp_allocs(ls, static(s)) == 0
+                @test eltype(getA(ls)) === Float32 && zerovector(ls) === zero(SVector{SP_N, Float64})
+                ls = sethessian(ls, A32)
+                @test getA(ls) == A32
+                sp_check_solves(ls, static(s), A64, SVector{SP_N}(b))
+                @test sp_static_allocs(ls, SVector{SP_N}(b), static(s)) == 0
                 @test max_diag(ls) isa Float64 && max_diag(ls) == maximum(diag(A32))
             end
         end
-        # copy_structure and sharex keep the element types
+        # copy_structure keeps the element type
         ls = makehessiansystem(MMatrix{SP_N, SP_N}(A32), :auto)
         t = copy_structure(ls)
-        @test t isa DLS.StaticLinearSystem{SP_N, Float32, DLS.trianglesize(SP_N)} && eltype(getb(t)) === Float64
-        @test getx(sharex(makehessiansystem(MMatrix{SP_N, SP_N}(A32), :auto), ls)) === getx(ls)
+        @test t isa DLS.StaticLinearSystem{SP_N, Float32, DLS.trianglesize(SP_N)}
     end
 
     @testset "dense" begin
         for s in (:auto, :cholesky, :ldl, :qr)
-            ls = makehessiansystem(copy(A32), s)
-            @test ls isa DLS.DenseLinearSystem{Float32}
+            ls = hessianproblem(copy(A32), s)
+            @test ls.ls isa DLS.DenseLinearSystem{Float32}
             @test eltype(getA(ls)) === Float32 && eltype(ls.A_scratch) === Float32 && eltype(ls.rhs) === Float32
-            @test eltype(getb(ls)) === Float64 && eltype(getx(ls)) === Float64 && ls.lambda isa Float64
+            @test zerovector(ls.ls) isa Vector{Float64}
             s === :ldl && @test ls.solver_ws isa DLS.DenseLDLWorkspace{Float32}
-            getb(ls) .= b
-            sp_check_solves(ls, static(s), A64, b)
+            ls.b .= b
+            sp_check_solves(ls.ls, static(s), A64, b)
             # :qr (pivoted QR, through LinearAlgebra) allocates; every other dense solve does not
             s === :qr || @test sp_allocs(ls, static(s)) == 0
             @test max_diag(ls) isa Float64 && quadform(getA(ls), b) isa Float64
             @test quadform(getA(ls), b) ≈ dot(b, Float64.(A32) * b) rtol = 1e-12
             @test DLS.quadratic_model_change(ls, b) isa Float64
             t = copy_structure(ls)
-            @test t isa typeof(ls) && getA(t) !== getA(ls) && getx(t) === getx(ls)
-            @test getx(sharex(makehessiansystem(copy(A32), s), ls)) === getx(ls)
+            @test t.ls isa typeof(ls.ls) && getA(t) !== getA(ls)
         end
         # Without a preallocated workspace, :ldl is Bunch–Kaufman through LinearAlgebra
-        ls = DLS.DenseLinearSystem{Float32}(copy(A32), copy(b), zeros(SP_N))
+        ls = DLS.DenseLinearSystem{Float32}(copy(A32))
         @test ls.solver_ws === nothing
         sp_check_solves(ls, static(:ldl), A64, b)
         # A dense prototype of another type is copied into a Matrix of its element type
@@ -84,36 +81,36 @@ end
         @test ls isa DLS.DenseLinearSystem{Float32} && getA(ls) == A32
         # The Float32 Bunch–Kaufman pivots tell an indefinite matrix as the Float64 ones do
         Ai = copy(A32); Ai[1, 1] = -Ai[1, 1]
-        for ls in (makehessiansystem(copy(Ai), :ldl), DLS.DenseLinearSystem{Float32}(copy(Ai), copy(b), zeros(SP_N)))
-            getb(ls) .= b
+        for ls in (hessianproblem(copy(Ai), :ldl), Problem(DLS.DenseLinearSystem{Float32}(copy(Ai))))
+            ls.b .= b
             @test solve!(ls, :ldl) == Indefinite
-            @test sp_relerr(getx(ls), Float64.(Ai) \ b) <= sp_tol(Float64.(Ai))
+            @test sp_relerr(ls.x, Float64.(Ai) \ b) <= sp_tol(Float64.(Ai))
         end
-        ls = makehessiansystem(copy(Ai), :cholesky)
+        ls = hessianproblem(copy(Ai), :cholesky)
         @test solve!(ls, :cholesky) == NotPositiveDefinite
     end
 
     @testset "sparse" begin
         S32 = sparse(A32)
         for s in sp_sparse_solvers()
-            ls = makehessiansystem(copy(S32), s)
-            @test ls isa DLS.SparseLinearSystem{Float32}
+            ls = hessianproblem(copy(S32), s)
+            @test ls.ls isa DLS.SparseLinearSystem{Float32}
             @test eltype(getA(ls)) === Float32 && eltype(ls.rhs) === Float32 && eltype(ls.sol) === Float32
-            @test eltype(getb(ls)) === Float64 && eltype(getx(ls)) === Float64 && ls.lambda isa Float64
+            @test zerovector(ls.ls) isa Vector{Float64}
             # :auto is CHOLMOD where it factorizes Float32 (SparseArrays 1.13), LDLᵀ otherwise
             cholmod = s === :cholesky || (s === :auto && SP_SPARSE32)
             cholmod || @test ls.solver_ws isa DLS.LDLFactorizations.LDLFactorization{Float32}
             cholmod && @test ls.solver_ws isa SparseArrays.CHOLMOD.Factor{Float32}
-            getb(ls) .= b
+            ls.b .= b
             A0 = copy(nonzeros(getA(ls)))
-            sp_check_solves(ls, static(s), A64, b)
+            sp_check_solves(ls.ls, static(s), A64, b)
             @test nonzeros(getA(ls)) == A0   # the damping is restored exactly
             # LDLᵀ allocates nothing; CHOLMOD and sparse QR allocate inside SuiteSparse (rules.md 21)
             cholmod || @test sp_allocs(ls, static(s)) == 0
             @test max_diag(ls) isa Float64
             @test quadform(getA(ls), b) ≈ dot(b, Float64.(A32) * b) rtol = 1e-12
             t = copy_structure(ls)
-            @test t isa typeof(ls) && getA(t) !== getA(ls) && getx(t) === getx(ls)
+            @test t.ls isa typeof(ls.ls) && getA(t) !== getA(ls)
         end
     end
 
@@ -153,13 +150,13 @@ function sp_check_jacobian_solves(ls, s, J64, r)
     n = size(J64, 2)
     for (λ, sc0) in SP_DAMPINGS
         sc = isnothing(sc0) ? nothing : sc0[1:n]
-        dampen!(ls, λ, sc)
+        damp!(ls, λ, sc)
         @test solve!(ls, s) == Success
         A = J64' * J64 + λ * (isnothing(sc) ? I : Diagonal(sc))
-        @test sp_relerr(getx(ls), A \ (J64' * r)) <= 8 * n * eps(Float32) * sqrt(cond(A)) * cond(J64)
+        @test sp_relerr(ls.x, A \ (J64' * r)) <= 8 * n * eps(Float32) * sqrt(cond(A)) * cond(J64)
     end
 end
-sp_fill!(ls, J32, r) = (getJ(getA(ls)) .= J32; getr(getA(ls)) .= r; gradient!(getb(ls), getA(ls)); markstale!(getA(ls)); ls)
+sp_fill!(ls, J32, r) = (getJ(getA(ls)) .= J32; getr(getA(ls)) .= r; gradient!(ls.b, getA(ls)); markstale!(getA(ls)); ls)
 
 @testset "precision.jl: Jacobian systems" begin
     m, n = 9, SP_N
@@ -168,10 +165,10 @@ sp_fill!(ls, J32, r) = (getJ(getA(ls)) .= J32; getr(getA(ls)) .= r; gradient!(ge
 
     @testset "dense" begin
         for s in (:auto, :qr, :cholesky, :ldl)
-            ls = makejacobiansystem(zeros(Float32, m, n), n, s)
-            @test ls isa DLS.DenseJacobianLinearSystem{<:Any, Float32}
+            ls = jacobianproblem(zeros(Float32, m, n), n, s)
+            @test ls.ls isa DLS.DenseJacobianLinearSystem{<:Any, Float32}
             A = getA(ls)
-            @test eltype(getJ(A)) === Float32 && eltype(getr(A)) === Float64 && eltype(getb(ls)) === Float64 && eltype(getx(ls)) === Float64
+            @test eltype(getJ(A)) === Float32 && eltype(getr(A)) === Float64 && zerovector(ls.ls) isa Vector{Float64}
             if s in (:auto, :qr)
                 @test eltype(A.ws.scratch.Jr) === Float32 && eltype(A.ws.scratch.S) === Float32 && eltype(A.ws.scratch.work) === Float32
                 # SP-D10: no Float32 copy of r: the factored matrices are J S and [R; √λ D^½ S] alone, and the residual
@@ -182,37 +179,37 @@ sp_fill!(ls, J32, r) = (getJ(getA(ls)) .= J32; getr(getA(ls)) .= r; gradient!(ge
                 @test ls.solver_ws.hs isa DLS.DenseLinearSystem{Float32}
             end
             sp_fill!(ls, J32, r)
-            @test getb(ls) ≈ Float64.(J32)' * r rtol = 1e-14   # the gradient, accumulated in Float64
+            @test ls.b ≈ Float64.(J32)' * r rtol = 1e-14   # the gradient, accumulated in Float64
             sp_check_jacobian_solves(ls, static(s), J64, r)
-            dampen!(ls, 0.37)
+            damp!(ls, 0.37)
             @test sp_allocs(ls, static(s)) == 0
             @test max_diag(ls) isa Float64 && max_diag(ls) == maximum(sum(abs2, Float64.(J32); dims = 1))
             @test quadform(A, r[1:n]) ≈ sum(abs2, Float64.(J32) * r[1:n]) rtol = 1e-13
             t = copy_structure(ls)
-            @test t isa typeof(ls) && getJ(getA(t)) == getJ(A) && getJ(getA(t)) !== getJ(A)
+            @test t.ls isa typeof(ls.ls) && getJ(getA(t)) == getJ(A) && getJ(getA(t)) !== getJ(A)
         end
         # SP-D10: the step is the least-squares solution for r as computed, not as rounded to Float32: r and the same r
         # rounded to Float32 give different steps (before SP-D10 r was narrowed, and they were identical)
         for s in (:auto, :qr), λ in (0.0, 0.37)
-            l1, l2 = makejacobiansystem(copy(J32), n, s), makejacobiansystem(copy(J32), n, s)
+            l1, l2 = jacobianproblem(copy(J32), n, s), jacobianproblem(copy(J32), n, s)
             sp_fill!(l1, J32, r); sp_fill!(l2, J32, Float64.(Float32.(r)))
-            dampen!(l1, λ); dampen!(l2, λ)
+            damp!(l1, λ); damp!(l2, λ)
             @test solve!(l1, s) == Success && solve!(l2, s) == Success
-            @test r != Float64.(Float32.(r)) && getx(l1) != getx(l2)
+            @test r != Float64.(Float32.(r)) && l1.x != l2.x
         end
         # In Float64 the residual column is the factored matrix's last column, as before SP-D10: the same operations
-        ls = makejacobiansystem(copy(J64), n, :qr)
+        ls = jacobianproblem(copy(J64), n, :qr)
         @test size(getA(ls).ws.scratch.Jr) == (m, n + 1) && isempty(getA(ls).ws.scratch.qv)
         # Fewer residuals than variables, undamped: not solved as definite, in Float32 too
-        ls = makejacobiansystem(zeros(Float32, 3, n), n, :qr)
+        ls = jacobianproblem(zeros(Float32, 3, n), n, :qr)
         sp_fill!(ls, Float32.(sp_jacobian(3, n)), sp_residual(3))
-        dampen!(ls, 0.0)
+        damp!(ls, 0.0)
         @test solve!(ls, :qr) == NotPositiveDefinite
         # A NaN in J is reported, and x set to NaN
-        ls = makejacobiansystem(zeros(Float32, m, n), n, :auto)
+        ls = jacobianproblem(zeros(Float32, m, n), n, :auto)
         J = copy(J32); J[2, 3] = NaN32
         sp_fill!(ls, J, r)
-        @test solve!(ls, :auto) == NotPositiveDefinite && all(isnan, getx(ls))
+        @test solve!(ls, :auto) == NotPositiveDefinite && all(isnan, ls.x)
         @test !isfinitesystem(ls)
     end
 
@@ -220,21 +217,21 @@ sp_fill!(ls, J32, r) = (getJ(getA(ls)) .= J32; getr(getA(ls)) .= r; gradient!(ge
         ms, ns = 6, 4
         Js, rs = Float32.(sp_jacobian(ms, ns)), sp_residual(ms)
         for s in (:auto, :qr)
-            ls = makejacobiansystem(zeros(Float32, ms, ns), static(ns), s)
-            @test ls isa DLS.StaticJacobianLinearSystem{ms, ns, ms * ns, ns, ns * ns, Float32}
-            @test eltype(getJ(getA(ls))) === Float32 && eltype(ls.R) === Float32 && eltype(getx(ls)) === Float64
+            ls = jacobianproblem(zeros(Float32, ms, ns), static(ns), s)
+            @test ls.ls isa DLS.StaticJacobianLinearSystem{ms, ns, ms * ns, ns, ns * ns, Float32}
+            @test eltype(getJ(getA(ls))) === Float32 && eltype(ls.R) === Float32 && eltype(zerovector(ls.ls)) === Float64
             @test eltype(ls.q) === Float64   # SP-D10: Qᵀr in Float64
             sp_fill!(ls, Js, rs)
             sp_check_jacobian_solves(ls, static(s), sp_jacobian(ms, ns), rs)
             @test sp_allocs(ls, static(s)) == 0
             t = copy_structure(ls)
-            @test t isa typeof(ls)
+            @test t.ls isa typeof(ls.ls)
             # the step is the solution for r as computed (SP-D10)
-            l2 = makejacobiansystem(zeros(Float32, ms, ns), static(ns), s)
+            l2 = jacobianproblem(zeros(Float32, ms, ns), static(ns), s)
             sp_fill!(l2, Js, Float64.(Float32.(rs)))
             for λ in (0.0, 0.37)
-                dampen!(ls, λ); dampen!(l2, λ); solve!(ls, s); solve!(l2, s)
-                @test getx(ls) != getx(l2)
+                damp!(ls, λ); damp!(l2, λ); solve!(ls, s); solve!(l2, s)
+                @test ls.x != l2.x
             end
         end
     end

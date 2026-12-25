@@ -238,13 +238,13 @@ The Jacobian linear system of a residual-and-Jacobian problem: the normal equati
 with `J` dense (`m × n`, writing into the given matrix, or its own) and, with QR (the default) or
 LSMR, `JᵀJ` never formed.
 It meets the [`AbstractLinearSystem`](@ref) interface with `getA(ls)` a [`JacobianStorage`](@ref)
-holding `J` and `r`, and `getb(ls)` the gradient `Jᵀr`. `J`'s element type `T` (`Float64` or `Float32`;
+holding `J` and `r`; the `b` it is solved for is their gradient `Jᵀr`. `J`'s element type `T` (`Float64` or `Float32`;
 `Float64` with an integer `m`) is the system's: the factorizations and their scratch are in `T`, while `r`,
 `b` and `x` are `Float64`; with QR the residual column `Qᵀr` is carried in `Float64` too (for `Float32`, the
 `T` reflectors are applied to a `Float64` column). The factorization is of `J S`, `S` the conditioning
 scale, and `x = S y` is returned (the contract's "Conditioning").
 
-`solve!(ls, :auto)` (or `:qr`) factors `[J r]` by Householder QR once per linearization
+A solve with `:auto` (or `:qr`) factors `[J r]` by Householder QR once per linearization
 (`O(mn²)`), and then, for each damping value, factors the `2n × n` stacked matrix
 `[R; √λ D^½]` (`O(n³)`, independent of `m`), so retries with a larger `λ` are cheap.
 Memory: `J`, one `m × (n+1)` scratch copy of `[J r]` for the factorization (for `Float32`, `m × n` in
@@ -259,7 +259,7 @@ Cholesky does on singular normal equations; a `NaN` or `Inf` in `J` or `r` also 
 The factorization and the squared column norms of `J` (the diagonal of `JᵀJ`, used by `max_diag`
 and `getdiag!`, for a Marquardt scaling) are computed once per linearization. `zero!(ls)` does not
 zero `J` or `r`: the linearization sets them, so `zero!` only invalidates the factorization and the
-column norms (and zeroes `b`, which the linearization then overwrites). Code that writes
+column norms. Code that writes
 `getJ(getA(ls))` or `getr(getA(ls))` must call `zero!` (before or after writing), or
 `markstale!(getA(ls))`.
 
@@ -287,20 +287,16 @@ ill-conditioned `J`; `:auto` is QR. Rank deficiency is reported only as the fact
 `eps(T)`, as for a factorization of a Hessian. A system is solved with the solver it was built
 for: QR or LSMR asked of a system built for `:cholesky`, or the reverse, is an `ArgumentError`.
 """
-mutable struct DenseJacobianLinearSystem{W, T} <: AbstractJacobianLinearSystem
-    const A::JacobianStorage{T}
-    const b::Vector{Float64}      # the gradient Jᵀr
-    const x::Vector{Float64}
-    const solver_ws::W            # the workspace of an iterative solver or of the normal equations (`makejacobianws`), or nothing for QR
-    const condition::Bool         # the internal switch of the conditioning (conditioning.jl)
-    lambda::Float64
-    scaling::Union{Nothing, Vector{Float64}}
+struct DenseJacobianLinearSystem{W, T} <: AbstractJacobianLinearSystem
+    A::JacobianStorage{T}
+    solver_ws::W                  # the workspace of an iterative solver or of the normal equations (`makejacobianws`), or nothing for QR
+    condition::Bool               # the internal switch of the conditioning (conditioning.jl)
 end
 # `T`, the element type of J, is the system's: J, the factorization and its scratch are in T
 function DenseJacobianLinearSystem(J::Matrix{T}; linsolver = :auto, condition::Bool = true) where T
     m, n = size(J)
     A = JacobianStorage(J, zeros(m), zeros(m), JacobianQRWorkspace(qrscratch(m, n, linsolver, T), n))
-    return DenseJacobianLinearSystem(A, zeros(n), zeros(n), makejacobianws(m, n, linsolver, T, condition), condition, 0.0, nothing)
+    return DenseJacobianLinearSystem(A, makejacobianws(m, n, linsolver, T, condition), condition)
 end
 DenseJacobianLinearSystem(m::Integer, n::Integer; linsolver = :auto, condition::Bool = true) = DenseJacobianLinearSystem(zeros(Float64, m, n); linsolver, condition)
 isfinitesystem(ls::DenseJacobianLinearSystem) = all(isfinite, ls.A.J) && all(isfinite, ls.A.r)
@@ -356,24 +352,17 @@ end
 
 # resjac! sets every entry of r and every entry of J that can be non-zero, so a fresh
 # linearization needs no zeroing: only the cached factorization and column norms are invalidated.
-# b is zeroed (n entries) so that zero! leaves the system as the interface describes; the
-# linearization wrapper overwrites it.
-function zero!(ls::DenseJacobianLinearSystem)
-    fill!(ls.b, 0.0)
-    markstale!(ls.A)
-    return ls
-end
+zero!(ls::DenseJacobianLinearSystem) = (markstale!(ls.A); ls)
 
 # The trial system starts from the same J (its unwritten entries must match the main system's),
-# and shares the factorization scratch: its own J, r, b, stale flags and column norms, so it costs
+# and shares the factorization scratch: its own J, r, stale flags and column norms, so it costs
 # one more J, not two
 function copy_structure(ls::DenseJacobianLinearSystem)
     A = ls.A
     m, n = size(A.J)
     At = JacobianStorage(copy(A.J), zeros(m), zeros(m), JacobianQRWorkspace(A.ws.scratch, n))
-    return DenseJacobianLinearSystem(At, zeros(length(ls.b)), ls.x, ls.solver_ws, ls.condition, ls.lambda, ls.scaling)
+    return DenseJacobianLinearSystem(At, ls.solver_ws, ls.condition)
 end
-sharex(ls::DenseJacobianLinearSystem, from) = ls.x === from.x ? ls : DenseJacobianLinearSystem(ls.A, ls.b, from.x, ls.solver_ws, ls.condition, ls.lambda, ls.scaling)
 
 # QR of [J r]; afterwards Jr[1:k, 1:n] holds R (upper trapezoidal) and q = (Qᵀr)[1:k], with k = min(m, n), is
 # Jr[1:k, n+1] (T = Float64) or qv[1:k] (otherwise)
@@ -448,7 +437,8 @@ function backsubstitute!(x::AbstractVector, R::Matrix, n::Integer)
     return x
 end
 
-function solve!(ls::DenseJacobianLinearSystem{W, T}, s::Union{StaticSymbol{:auto}, StaticSymbol{:qr}}) where {W, T}
+function solve!(x, ls::DenseJacobianLinearSystem{W, T}, b, s::Union{StaticSymbol{:auto}, StaticSymbol{:qr}}, lambda::Float64, scaling) where {W, T}
+    checkvectors(x, ls, b, scaling)
     A = ls.A
     ws = A.ws
     m, n = size(A.J)
@@ -456,34 +446,32 @@ function solve!(ls::DenseJacobianLinearSystem{W, T}, s::Union{StaticSymbol{:auto
     # The damping has moved far from the stored scale's: a new scale, applied to the held factorization (conditioning.jl)
     if ls.condition && !ws.scalestale && !ws.nonfinite
         d = colnorms2!(A)
-        if scale_drifted(j -> d[j], ws.cs, ls.lambda, ls.scaling, systemeltype(ls))
+        if scale_drifted(j -> d[j], ws.cs, lambda, scaling, systemeltype(ls))
             Threads.atomic_add!(RESCALES, 1)
-            rescale_factor!(A, ls.lambda, ls.scaling)
+            rescale_factor!(A, lambda, scaling)
         end
     end
-    factorized(ws) || factor_jacobian!(A, ls.condition, ls.lambda, ls.scaling)
+    factorized(ws) || factor_jacobian!(A, ls.condition, lambda, scaling)
     if ws.nonfinite
-        fill!(ls.x, NaN)
+        fill!(x, NaN)
         return NotPositiveDefinite
     end
     sc = ws.scratch
     k = min(m, n)
     Jr = sc.Jr
-    lambda = ls.lambda
     if !(lambda > 0)
         # Undamped: R x = q, if R is square and numerically of full rank
         (m >= n && fullrank_upper(Jr, n)) || return NotPositiveDefinite
         q = residual_in_table(T) ? view(Jr, :, n + 1) : sc.qv
         @inbounds for i in 1:n
-            ls.x[i] = q[i]
+            x[i] = q[i]
         end
-        backsubstitute!(ls.x, Jr, n)
-        unscale!(ls.x, ws.cs, ls.condition)
+        backsubstitute!(x, Jr, n)
+        unscale!(x, ws.cs, ls.condition)
         return Success
     end
     # Damped: QR of [R q; √λ D^½ 0], then back-substitution
     S = sc.S
-    scaling = ls.scaling
     c = size(S, 2)   # n + 1 with the residual column in the table, n otherwise
     @inbounds begin
         for j in 1:c, i in 1:2n
@@ -508,10 +496,10 @@ function solve!(ls::DenseJacobianLinearSystem{W, T}, s::Union{StaticSymbol{:auto
         apply_reflectors!(q, S, sc.tau2, n)
     end
     @inbounds for i in 1:n
-        ls.x[i] = q[i]
+        x[i] = q[i]
     end
-    backsubstitute!(ls.x, S, n)
-    unscale!(ls.x, ws.cs, ls.condition)
+    backsubstitute!(x, S, n)
+    unscale!(x, ws.cs, ls.condition)
     return Success
 end
 
@@ -554,7 +542,7 @@ end
 
 # A solver the system takes but was not built for (the normal equations' are in jacobiannormalsystem.jl)
 # is a mismatch; any other is not supported
-function solve!(ls::DenseJacobianLinearSystem, ::StaticSymbol{S}) where S
+function solve!(x, ls::DenseJacobianLinearSystem, b, ::StaticSymbol{S}, lambda::Float64, scaling) where S
     S in (:cholesky, :ldl) && solvermismatch(ls, S)
     throw(ArgumentError("linsolver = :$S is not supported by a DenseJacobianLinearSystem; use :auto, :qr, :cholesky or :ldl, or :lsmr with Krylov.jl loaded."))
 end
