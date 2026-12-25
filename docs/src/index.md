@@ -24,14 +24,12 @@ automatic differentiation, block storage, reductions, unsymmetric systems, LU, G
 ```jldoctest
 julia> ls = makehessiansystem([4.0 1.0; 1.0 3.0], :cholesky);
 
-julia> getb(ls) .= [1.0, 2.0];
+julia> x = zeros(2); b = [1.0, 2.0]; λ = 1.0;
 
-julia> dampen!(ls, 1.0);
-
-julia> solve!(ls, :cholesky)
+julia> solve!(x, ls, b, :cholesky, λ)
 Success::SolveStatus = 0
 
-julia> getx(ls) ≈ ([4.0 1.0; 1.0 3.0] + I) \ [1.0, 2.0]
+julia> x ≈ ([4.0 1.0; 1.0 3.0] + I) \ [1.0, 2.0]
 true
 ```
 

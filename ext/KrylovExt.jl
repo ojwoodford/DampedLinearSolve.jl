@@ -11,7 +11,7 @@ import DampedLinearSolve: AbstractLinearSystem, SparseLinearSystem, DenseLinearS
 import DampedLinearSolve: SolveStatus, Success, NotPositiveDefinite, Indefinite
 import DampedLinearSolve: uniformscaling!, damp_marquardt!, builtfor, solvermismatch
 import DampedLinearSolve: DenseJacobianLinearSystem, SparseJacobianLinearSystem, makejacobianws, jmul!, jtr!
-import DampedLinearSolve: lsmr_tolerances, offers_eltype
+import DampedLinearSolve: lsmr_tolerances, offers_eltype, checkvectors
 
 # Validation of Krylov solver symbols
 validatelinsolver(::StaticSymbol{:cg}) = true
@@ -71,28 +71,29 @@ function cg_status(stats)
 end
 
 # SparseLinearSystem execution
-function solve!(ls::SparseLinearSystem, ::StaticSymbol{:cg})
+function solve!(x, ls::SparseLinearSystem, b, ::StaticSymbol{:cg}, lambda::Float64, scaling)
+    checkvectors(x, ls, b, scaling)
     jws = check_krylov_ws(ls, JacobiWorkspace{<:Krylov.CgWorkspace}, :cg)
     ws = jws.ws
     # Krylov's CG throws, rather than reporting, on a non-finite operator
     DampedLinearSolve.isfinitesystem(ls) || return NotPositiveDefinite
-    if ls.lambda > 0
-        if isnothing(ls.scaling)
-            uniformscaling!(ls, ls.lambda)
+    if lambda > 0
+        if isnothing(scaling)
+            uniformscaling!(ls, lambda)
         else
-            damp_marquardt!(ls, ls.scaling, ls.lambda)
+            damp_marquardt!(ls, scaling, lambda)
         end
     end
     # `linesearch=true` makes CG stop and flag `stats.indefinite` on nonpositive curvature;
     # without it, CG keeps iterating on an indefinite matrix. Jacobi-preconditioned when the
     # diagonal is positive (`M` is applied as a product, so it holds the inverse diagonal).
     if jacobi!(jws.invdiag, ls)
-        Krylov.cg!(ws, ls.A, copyto!(ls.rhs, ls.b); M=Diagonal(jws.invdiag), linesearch=true)
+        Krylov.cg!(ws, ls.A, copyto!(ls.rhs, b); M=Diagonal(jws.invdiag), linesearch=true)
     else
-        Krylov.cg!(ws, ls.A, copyto!(ls.rhs, ls.b); linesearch=true)
+        Krylov.cg!(ws, ls.A, copyto!(ls.rhs, b); linesearch=true)
     end
-    copyto!(ls.x, ws.x)
-    if ls.lambda > 0
+    copyto!(x, ws.x)
+    if lambda > 0
         @inbounds for (i, idx) in enumerate(ls.diag_inds)
             ls.A.nzval[idx] = ls.diag_cache[i]
         end
@@ -100,23 +101,24 @@ function solve!(ls::SparseLinearSystem, ::StaticSymbol{:cg})
     return cg_status(ws.stats)
 end
 
-function solve!(ls::SparseLinearSystem, ::StaticSymbol{:minres})
+function solve!(x, ls::SparseLinearSystem, b, ::StaticSymbol{:minres}, lambda::Float64, scaling)
+    checkvectors(x, ls, b, scaling)
     jws = check_krylov_ws(ls, JacobiWorkspace{<:Krylov.MinresWorkspace}, :minres)
     ws = jws.ws
-    if ls.lambda > 0
-        if isnothing(ls.scaling)
-            uniformscaling!(ls, ls.lambda)
+    if lambda > 0
+        if isnothing(scaling)
+            uniformscaling!(ls, lambda)
         else
-            damp_marquardt!(ls, ls.scaling, ls.lambda)
+            damp_marquardt!(ls, scaling, lambda)
         end
     end
     if jacobi!(jws.invdiag, ls)
-        Krylov.minres!(ws, ls.A, copyto!(ls.rhs, ls.b); M=Diagonal(jws.invdiag))
+        Krylov.minres!(ws, ls.A, copyto!(ls.rhs, b); M=Diagonal(jws.invdiag))
     else
-        Krylov.minres!(ws, ls.A, copyto!(ls.rhs, ls.b))
+        Krylov.minres!(ws, ls.A, copyto!(ls.rhs, b))
     end
-    copyto!(ls.x, ws.x)
-    if ls.lambda > 0
+    copyto!(x, ws.x)
+    if lambda > 0
         @inbounds for (i, idx) in enumerate(ls.diag_inds)
             ls.A.nzval[idx] = ls.diag_cache[i]
         end
@@ -125,47 +127,49 @@ function solve!(ls::SparseLinearSystem, ::StaticSymbol{:minres})
 end
 
 # DenseLinearSystem execution
-function solve!(ls::DenseLinearSystem, ::StaticSymbol{:cg})
+function solve!(x, ls::DenseLinearSystem, b, ::StaticSymbol{:cg}, lambda::Float64, scaling)
+    checkvectors(x, ls, b, scaling)
     DampedLinearSolve.isfinitesystem(ls) || return NotPositiveDefinite   # Krylov's CG would throw
     copyto!(ls.A_scratch, ls.A)
-    if ls.lambda > 0
-        if isnothing(ls.scaling)
-            uniformscaling!(ls.A_scratch, ls.lambda)
+    if lambda > 0
+        if isnothing(scaling)
+            uniformscaling!(ls.A_scratch, lambda)
         else
-            damp_marquardt!(ls.A_scratch, ls.scaling, ls.lambda)
+            damp_marquardt!(ls.A_scratch, scaling, lambda)
         end
     end
     ws = ls.solver_ws
-    copyto!(ls.rhs, ls.b)
+    copyto!(ls.rhs, b)
     if ws isa Krylov.CgWorkspace
         Krylov.cg!(ws, ls.A_scratch, ls.rhs; linesearch=true)
-        copyto!(ls.x, ws.x)
+        copyto!(x, ws.x)
         return cg_status(ws.stats)
     end
     # Not built by `makehessiansystem` for :cg, so no preallocated workspace
-    (x, stats) = Krylov.cg(ls.A_scratch, ls.rhs; linesearch=true)
-    copyto!(ls.x, x)
+    (y, stats) = Krylov.cg(ls.A_scratch, ls.rhs; linesearch=true)
+    copyto!(x, y)
     return cg_status(stats)
 end
 
-function solve!(ls::DenseLinearSystem, ::StaticSymbol{:minres})
+function solve!(x, ls::DenseLinearSystem, b, ::StaticSymbol{:minres}, lambda::Float64, scaling)
+    checkvectors(x, ls, b, scaling)
     copyto!(ls.A_scratch, ls.A)
-    if ls.lambda > 0
-        if isnothing(ls.scaling)
-            uniformscaling!(ls.A_scratch, ls.lambda)
+    if lambda > 0
+        if isnothing(scaling)
+            uniformscaling!(ls.A_scratch, lambda)
         else
-            damp_marquardt!(ls.A_scratch, ls.scaling, ls.lambda)
+            damp_marquardt!(ls.A_scratch, scaling, lambda)
         end
     end
     ws = ls.solver_ws
-    copyto!(ls.rhs, ls.b)
+    copyto!(ls.rhs, b)
     if ws isa Krylov.MinresWorkspace
         Krylov.minres!(ws, ls.A_scratch, ls.rhs)
-        copyto!(ls.x, ws.x)
+        copyto!(x, ws.x)
         return ws.stats.solved ? Success : NotPositiveDefinite
     end
-    (x, stats) = Krylov.minres(ls.A_scratch, ls.rhs)
-    copyto!(ls.x, x)
+    (y, stats) = Krylov.minres(ls.A_scratch, ls.rhs)
+    copyto!(x, y)
     return stats.solved ? Success : NotPositiveDefinite
 end
 
@@ -207,17 +211,18 @@ LinearAlgebra.mul!(y::AbstractVector, A::JacobianOperatorT, w::AbstractVector) =
 
 const LsmrJacobianSystem = Union{DenseJacobianLinearSystem{<:JacobianLsmrWorkspace}, SparseJacobianLinearSystem{<:JacobianLsmrWorkspace}}
 
-function solve!(ls::LsmrJacobianSystem, ::StaticSymbol{:lsmr})
+function solve!(x, ls::LsmrJacobianSystem, b, ::StaticSymbol{:lsmr}, lambda::Float64, scaling)
+    checkvectors(x, ls, b, scaling)
     A = ls.A
     J, r = A.J, A.r
     m, n = size(J)
     lw = ls.solver_ws
     vals = J isa SparseMatrixCSC ? nonzeros(J) : J
     if !(all(isfinite, vals) && all(isfinite, r))
-        fill!(ls.x, NaN)
+        fill!(x, NaN)
         return NotPositiveDefinite
     end
-    lambda = max(ls.lambda, 0.0)
+    lambda = max(lambda, 0.0)
     # Undamped with fewer residuals than variables, J is rank deficient: report it as the QR solve
     # does. (LSMR cannot detect numerical rank deficiency with m ≥ n; it returns a least-squares
     # solution there.)
@@ -226,20 +231,20 @@ function solve!(ls::LsmrJacobianSystem, ::StaticSymbol{:lsmr})
     T = eltype(J)
     etol, axtol, btol, conlim = lsmr_tolerances(T)
     rhs = copyto!(lw.rhs, r)
-    if lambda > 0 && !isnothing(ls.scaling)
+    if lambda > 0 && !isnothing(scaling)
         @inbounds for i in 1:n
-            lw.invscale[i] = inv(ls.scaling[i])
+            lw.invscale[i] = inv(scaling[i])
         end
         Krylov.lsmr!(lw.ws, op, rhs; λ = T(sqrt(lambda)), N = Diagonal(lw.invscale), etol, axtol, btol, conlim)
     else
         Krylov.lsmr!(lw.ws, op, rhs; λ = T(sqrt(lambda)), etol, axtol, btol, conlim)
     end
-    x = lw.ws.x
-    (lw.ws.stats.solved && all(isfinite, x)) || return NotPositiveDefinite
-    copyto!(ls.x, x)
+    y = lw.ws.x
+    (lw.ws.stats.solved && all(isfinite, y)) || return NotPositiveDefinite
+    copyto!(x, y)
     return Success
 end
-solve!(ls::DenseJacobianLinearSystem, ::StaticSymbol{:lsmr}) = solvermismatch(ls, :lsmr)
-solve!(ls::SparseJacobianLinearSystem, ::StaticSymbol{:lsmr}) = solvermismatch(ls, :lsmr)
+solve!(x, ls::DenseJacobianLinearSystem, b, ::StaticSymbol{:lsmr}, lambda::Float64, scaling) = solvermismatch(ls, :lsmr)
+solve!(x, ls::SparseJacobianLinearSystem, b, ::StaticSymbol{:lsmr}, lambda::Float64, scaling) = solvermismatch(ls, :lsmr)
 
 end # module KrylovExt

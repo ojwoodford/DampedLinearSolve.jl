@@ -107,31 +107,26 @@ by StaticArrays, for problems with `M·N ≤ MAX_STATIC_JACOBIAN`. Same solves, 
 """
 mutable struct StaticJacobianLinearSystem{M, N, MN, K, KN, T} <: AbstractJacobianLinearSystem
     const A::StaticJacobianStorage{M, N, MN, T}
-    const b::MVector{N, Float64}
-    const x::MVector{N, Float64}
     const R::MMatrix{K, N, T, KN}
     const q::MVector{K, Float64}   # Qᵀr, from the T factor and the Float64 r, in Float64 (SP-D10)
     nonfinite::Bool
-    lambda::Float64
-    scaling::Union{Nothing, MVector{N, Float64}, Vector{Float64}}
 end
 function StaticJacobianLinearSystem(J::MMatrix{M, N, T}) where {M, N, T}
     K = min(M, N)
-    return StaticJacobianLinearSystem{M, N, M * N, K, K * N, T}(StaticJacobianStorage(J), zeros(MVector{N, Float64}), zeros(MVector{N, Float64}),
-                                                        zeros(MMatrix{K, N, T, K * N}), zeros(MVector{K, Float64}), false, 0.0, nothing)
+    return StaticJacobianLinearSystem{M, N, M * N, K, K * N, T}(StaticJacobianStorage(J),
+                                                        zeros(MMatrix{K, N, T, K * N}), zeros(MVector{K, Float64}), false)
 end
 systemeltype(::StaticJacobianLinearSystem{M, N, MN, K, KN, T}) where {M, N, MN, K, KN, T} = T
 isfinitesystem(ls::StaticJacobianLinearSystem) = all(isfinite, ls.A.J) && all(isfinite, ls.A.r)
 StaticJacobianLinearSystem(J::Matrix{T}) where T = StaticJacobianLinearSystem(MMatrix{size(J, 1), size(J, 2), T}(J))
 
-zero!(ls::StaticJacobianLinearSystem) = (fill!(ls.b, 0.0); markstale!(ls.A); ls)
+zero!(ls::StaticJacobianLinearSystem) = (markstale!(ls.A); ls)
 
 function copy_structure(ls::StaticJacobianLinearSystem{M, N, MN, K, KN, T}) where {M, N, MN, K, KN, T}
-    return StaticJacobianLinearSystem{M, N, MN, K, KN, T}(StaticJacobianStorage(copy(ls.A.J)), zeros(MVector{N, Float64}), ls.x,
-                                                  zeros(MMatrix{K, N, T, KN}), zeros(MVector{K, Float64}), false, ls.lambda, ls.scaling)
+    return StaticJacobianLinearSystem{M, N, MN, K, KN, T}(StaticJacobianStorage(copy(ls.A.J)),
+                                                  zeros(MMatrix{K, N, T, KN}), zeros(MVector{K, Float64}), false)
 end
-sharex(ls::StaticJacobianLinearSystem{M, N, MN, K, KN, T}, from) where {M, N, MN, K, KN, T} = ls.x === from.x ? ls :
-    StaticJacobianLinearSystem{M, N, MN, K, KN, T}(ls.A, ls.b, from.x, ls.R, ls.q, ls.nonfinite, ls.lambda, ls.scaling)
+zerovector(::StaticJacobianLinearSystem{M, N}) where {M, N} = zeros(MVector{N, Float64})
 
 gradient!(g::AbstractVector, A::StaticJacobianStorage) = jtr!(g, A.J, A.r)
 
@@ -160,29 +155,28 @@ end
     return minabs > tol * maxabs
 end
 
-function solve!(ls::StaticJacobianLinearSystem{M, N, MN, K, KN, T}, ::Union{StaticSymbol{:auto}, StaticSymbol{:qr}}) where {M, N, MN, K, KN, T}
+function solve!(x, ls::StaticJacobianLinearSystem{M, N, MN, K, KN, T}, b, ::Union{StaticSymbol{:auto}, StaticSymbol{:qr}}, lambda::Float64, scaling) where {M, N, MN, K, KN, T}
+    checkvectors(x, ls, b, scaling)
     ls.A.stale[] && factor_static!(ls)
     if ls.nonfinite
-        fill!(ls.x, NaN)
+        fill!(x, NaN)
         return NotPositiveDefinite
     end
     R, q = SMatrix(ls.R), SVector(ls.q)
-    lambda = ls.lambda
     if !(lambda > 0)
         (M >= N && static_fullrank(R, M, N)) || return NotPositiveDefinite
-        ls.x .= UpperTriangular(SMatrix{N, N}(R[SOneTo(N), :])) \ SVector{N}(q[SOneTo(N)])
+        x .= UpperTriangular(SMatrix{N, N}(R[SOneTo(N), :])) \ SVector{N}(q[SOneTo(N)])
         return Success
     end
-    scaling = ls.scaling
     d = isnothing(scaling) ? ones(SVector{N, Float64}) : SVector{N, Float64}(scaling)
     S = vcat(R, SMatrix{N, N, T}(Diagonal(sqrt.(lambda .* d))))   # the damping, formed in Float64, narrowed to T
     F = qr(S)
     static_fullrank(F.R, K + N, N) || return NotPositiveDefinite
     qq = F.Q' * vcat(q, zeros(SVector{N, Float64}))
-    ls.x .= UpperTriangular(F.R) \ qq
+    x .= UpperTriangular(F.R) \ qq
     return Success
 end
-function solve!(ls::StaticJacobianLinearSystem, ::StaticSymbol{S}) where S
+function solve!(x, ls::StaticJacobianLinearSystem, b, ::StaticSymbol{S}, lambda::Float64, scaling) where S
     throw(ArgumentError("linsolver = :$S is not supported by a StaticJacobianLinearSystem; use :auto or :qr."))
 end
 

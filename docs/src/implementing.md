@@ -17,22 +17,24 @@ For a system type `MySystem`:
    [`checkjacobian`](@ref), [`jacobian_ncols`](@ref), [`jacobian_nrows`](@ref),
    [`check_jacobian_linsolver`](@ref)). Add [`structurekey`](@ref) for a prototype that is not a
    matrix, so that a caller caching systems can recognise its structure.
-2. **Filling**: [`getA`](@ref), [`getb`](@ref), [`getx`](@ref) and [`zero!`](@ref); for Jacobian storage
+2. **Filling**: [`getA`](@ref) and [`zero!`](@ref); for Jacobian storage
    also [`getJ`](@ref), [`getr`](@ref), [`gradient!`](@ref) and [`markstale!`](@ref).
-3. **Damping and solving**: [`dampen!`](@ref) with both signatures, and [`solve!`](@ref) for each
-   solver you accept, returning a [`SolveStatus`](@ref), leaving `A` and `b` as filled.
+3. **Solving**: [`solve!`](@ref) for each solver you accept, with all its arguments:
+   `solve!(x, ls::MySystem, b, linsolver::StaticSymbol, λ::Float64, s)`, where `s` is a vector or `nothing`. It returns a
+   [`SolveStatus`](@ref) and leaves `A` and `b` as they were. The shorter forms and `solve!!` call it. If `getA(ls)` has no
+   `size` of `(n, n)`, also define [`zerovector`](@ref).
 4. **Queries**: [`max_diag`](@ref), [`getdiag!`](@ref), [`quadform`](@ref) for your storage (or a
    three-argument `LinearAlgebra.dot`), [`dampingfloor`](@ref), [`isfinitesystem`](@ref) and, for a
    system that can be held in `Float32`, [`systemeltype`](@ref) (a system without a method is `Float64`).
-   [`quadratic_model_change`](@ref) has a generic method built on `quadform` and `getb`.
-5. **The spare system**: [`copy_structure`](@ref) and [`sharex`](@ref).
+   [`quadratic_model_change`](@ref) has a generic method built on `quadform`.
+5. **The spare system**: [`copy_structure`](@ref).
 6. **The conformance hooks**, for storage other than a `Matrix`, `MMatrix` or `SparseMatrixCSC`:
    [`conformance_matrix`](@ref), [`conformance_fill!`](@ref), and where needed
    [`conformance_fillb!`](@ref) and [`conformance_traits`](@ref).
 
 A system that reduces itself to a standard matrix (eliminating some variables, say) can hold a
-DampedLinearSolve system of that matrix's type, fill it, solve it through the contract, and
-back-substitute, so that it inherits the standard solvers rather than writing its own.
+DampedLinearSolve system of that matrix's type, fill it, solve it with [`solve!`](@ref) and a right-hand side of its
+own, and back-substitute, so that it inherits the standard solvers rather than writing its own.
 
 ## The conformance check
 

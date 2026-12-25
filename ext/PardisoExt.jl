@@ -8,7 +8,7 @@ using Static
 import DampedLinearSolve: validatelinsolver, makesparsews, solve!
 import DampedLinearSolve: AbstractLinearSystem, SparseLinearSystem, DenseLinearSystem
 import DampedLinearSolve: SolveStatus, Success, NotPositiveDefinite, Indefinite
-import DampedLinearSolve: uniformscaling!, damp_marquardt!, ensure_diag_and_inds, builtfor, solvermismatch
+import DampedLinearSolve: uniformscaling!, damp_marquardt!, ensure_diag_and_inds, builtfor, solvermismatch, checkvectors
 
 # Validation of Pardiso solver symbol
 validatelinsolver(::StaticSymbol{:pardiso}) = true
@@ -95,19 +95,20 @@ function pardiso_solve!(ws::PardisoWorkspace, x, A::SparseMatrixCSC, b)
     return Success
 end
 
-function solve!(ls::SparseLinearSystem, ::StaticSymbol{:pardiso})
+function solve!(x, ls::SparseLinearSystem, b, ::StaticSymbol{:pardiso}, lambda::Float64, scaling)
+    checkvectors(x, ls, b, scaling)
     ws = check_pardiso_ws(ls)
-    if ls.lambda > 0
-        if isnothing(ls.scaling)
-            uniformscaling!(ls, ls.lambda)
+    if lambda > 0
+        if isnothing(scaling)
+            uniformscaling!(ls, lambda)
         else
-            damp_marquardt!(ls, ls.scaling, ls.lambda)
+            damp_marquardt!(ls, scaling, lambda)
         end
     end
     try
-        return pardiso_solve!(ws, ls.x, ls.A, ls.b)
+        return pardiso_solve!(ws, x, ls.A, b)
     finally
-        if ls.lambda > 0
+        if lambda > 0
             @inbounds for (i, idx) in enumerate(ls.diag_inds)
                 ls.A.nzval[idx] = ls.diag_cache[i]
             end
@@ -115,21 +116,22 @@ function solve!(ls::SparseLinearSystem, ::StaticSymbol{:pardiso})
     end
 end
 
-function solve!(ls::DenseLinearSystem, ::StaticSymbol{:pardiso})
+function solve!(x, ls::DenseLinearSystem, b, ::StaticSymbol{:pardiso}, lambda::Float64, scaling)
+    checkvectors(x, ls, b, scaling)
     pardiso_is_available() || pardiso_unavailable_error()
     copyto!(ls.A_scratch, ls.A)
-    if ls.lambda > 0
-        if isnothing(ls.scaling)
-            uniformscaling!(ls.A_scratch, ls.lambda)
+    if lambda > 0
+        if isnothing(scaling)
+            uniformscaling!(ls.A_scratch, lambda)
         else
-            damp_marquardt!(ls.A_scratch, ls.scaling, ls.lambda)
+            damp_marquardt!(ls.A_scratch, scaling, lambda)
         end
     end
     # Pardiso needs every diagonal entry stored, and `sparse` drops zeros
     A_sp = first(ensure_diag_and_inds(sparse(ls.A_scratch)))
     ws = PardisoWorkspace(A_sp)
     try
-        return pardiso_solve!(ws, ls.x, A_sp, ls.b)
+        return pardiso_solve!(ws, x, A_sp, b)
     finally
         Pardiso.set_phase!(ws.ps, Pardiso.RELEASE_ALL)
         Pardiso.pardiso(ws.ps)

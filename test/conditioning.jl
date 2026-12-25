@@ -1,5 +1,6 @@
 using DampedLinearSolve, SparseArrays, LinearAlgebra, Test, Static
 const DLS = DampedLinearSolve
+include("problem.jl")
 
 # Conditioning inside solve! (src/conditioning.jl). Each conditioned system is built through the internal builders,
 # `DLS.hessiansystem(H, linsolver, condition)` and `DLS.jacobiansystem(J, n, linsolver, condition)`, with the
@@ -11,10 +12,10 @@ cd_relcomp(x, y) = maximum(abs.(x .- y) ./ abs.(y))
 cd_allocs(ls, s) = (solve!(ls, s); @allocated solve!(ls, s))
 # A sparse system solved by CHOLMOD (:cholesky, and :auto where CHOLMOD has the element type), which allocates inside
 # SuiteSparse (rules.md 21)
-cd_cholmod(ls) = ls isa DLS.SparseLinearSystem && ls.solver_ws isa SparseArrays.CHOLMOD.Factor
-cd_swing!(ls, s, λa, λb) = (dampen!(ls, λa); solve!(ls, s); dampen!(ls, λb); solve!(ls, s))
+cd_cholmod(ls) = ls.ls isa DLS.SparseLinearSystem && ls.solver_ws isa SparseArrays.CHOLMOD.Factor
+cd_swing!(ls, s, λa, λb) = (damp!(ls, λa); solve!(ls, s); damp!(ls, λb); solve!(ls, s))
 cd_swingallocs(ls, s, λa, λb) = (cd_swing!(ls, s, λa, λb); @allocated cd_swing!(ls, s, λa, λb))
-cd_fillj!(ls, J, r) = (getJ(getA(ls)) .= J; getr(getA(ls)) .= r; gradient!(getb(ls), getA(ls)); markstale!(getA(ls)); ls)
+cd_fillj!(ls, J, r) = (getJ(getA(ls)) .= J; getr(getA(ls)) .= r; gradient!(ls.b, getA(ls)); markstale!(getA(ls)); ls)
 
 const CD_N, CD_M = 8, 14
 const CD_SPARSE32 = Float32 <: SparseArrays.CHOLMOD.VTypes
@@ -52,42 +53,42 @@ const CD_DAMPINGS = ((0.0, nothing), (0.37, nothing), (2.9, [1.0 + i / CD_N for 
     J64, r = cd_jacobian(CD_M, CD_N), [cos(0.7 * i) for i in 1:CD_M]
     @testset "on and off give the same x, $T" for T in (Float64, Float32)
         for (make, s) in cd_hessian_cases(T)
-            on, off = DLS.hessiansystem(make(A64), s, true), DLS.hessiansystem(make(A64), s, false)
+            on, off = Problem(DLS.hessiansystem(make(A64), s, true)), Problem(DLS.hessiansystem(make(A64), s, false))
             @test on.condition && !off.condition
-            getb(on) .= b; getb(off) .= b
-            A0, b0 = copy(getA(on)), copy(getb(on))
+            on.b .= b; off.b .= b
+            A0, b0 = copy(getA(on)), copy(on.b)
             for (λ, sc) in CD_DAMPINGS
-                dampen!(on, λ, sc); dampen!(off, λ, sc)
+                damp!(on, λ, sc); damp!(off, λ, sc)
                 @test solve!(on, s) == Success && solve!(off, s) == Success
                 Ad = A64 + λ * (isnothing(sc) ? I : Diagonal(sc))
-                @test cd_relerr(getx(on), getx(off)) <= 8 * CD_N * eps(T) * cond(Ad)
+                @test cd_relerr(on.x, off.x) <= 8 * CD_N * eps(T) * cond(Ad)
                 # A and b as filled, bit for bit
-                @test getA(on) == A0 && getb(on) == b0
+                @test getA(on) == A0 && on.b == b0
             end
             # Damping replaced, not accumulated: returning to an earlier damping gives the identical x
-            dampen!(on, 0.37); solve!(on, s); x1 = copy(getx(on))
-            dampen!(on, 2.9, CD_DAMPINGS[3][2]); solve!(on, s)
-            dampen!(on, 0.37); solve!(on, s)
-            @test getx(on) == x1
+            damp!(on, 0.37); solve!(on, s); x1 = copy(on.x)
+            damp!(on, 2.9, CD_DAMPINGS[3][2]); solve!(on, s)
+            damp!(on, 0.37); solve!(on, s)
+            @test on.x == x1
             # Nothing allocates (sparse :qr and CHOLMOD, sparse :auto included, allocate inside SuiteSparse; dense :qr inside LinearAlgebra)
             (s in (:auto, :ldl) || (s === :cholesky && getA(on) isa Matrix)) && !cd_cholmod(on) && @test cd_allocs(on, static(s)) == 0
         end
         for (make, s) in cd_jacobian_cases(T)
-            on, off = DLS.jacobiansystem(make(J64), CD_N, s, true), DLS.jacobiansystem(make(J64), CD_N, s, false)
+            on, off = Problem(DLS.jacobiansystem(make(J64), CD_N, s, true)), Problem(DLS.jacobiansystem(make(J64), CD_N, s, false))
             @test on.condition && !off.condition
             cd_fillj!(on, J64, r); cd_fillj!(off, J64, r)
-            J0, r0, b0 = copy(getJ(getA(on))), copy(getr(getA(on))), copy(getb(on))
+            J0, r0, b0 = copy(getJ(getA(on))), copy(getr(getA(on))), copy(on.b)
             for (λ, sc) in CD_DAMPINGS
-                dampen!(on, λ, sc); dampen!(off, λ, sc)
+                damp!(on, λ, sc); damp!(off, λ, sc)
                 @test solve!(on, s) == Success && solve!(off, s) == Success
                 Ad = J64' * J64 + λ * (isnothing(sc) ? I : Diagonal(sc))
-                @test cd_relerr(getx(on), getx(off)) <= 8 * CD_N * eps(T) * cond(Ad)
-                @test getJ(getA(on)) == J0 && getr(getA(on)) == r0 && getb(on) == b0
+                @test cd_relerr(on.x, off.x) <= 8 * CD_N * eps(T) * cond(Ad)
+                @test getJ(getA(on)) == J0 && getr(getA(on)) == r0 && on.b == b0
             end
-            dampen!(on, 0.37); solve!(on, s); x1 = copy(getx(on))
-            dampen!(on, 2.9, CD_DAMPINGS[3][2]); solve!(on, s)
-            dampen!(on, 0.37); solve!(on, s)
-            @test getx(on) == x1
+            damp!(on, 0.37); solve!(on, s); x1 = copy(on.x)
+            damp!(on, 2.9, CD_DAMPINGS[3][2]); solve!(on, s)
+            damp!(on, 0.37); solve!(on, s)
+            @test on.x == x1
             getJ(getA(on)) isa Matrix && @test cd_allocs(on, static(s)) == 0
         end
     end
@@ -101,19 +102,19 @@ const CD_DAMPINGS = ((0.0, nothing), (0.37, nothing), (2.9, [1.0 + i / CD_N for 
         @test length(unique(DLS.conditioning_scale.(diag(As), T))) > 1
         @test length(unique(DLS.conditioning_scale.(vec(sum(abs2, Js; dims = 1)), T))) > 1
         for (make, s) in cd_hessian_cases(T)
-            ls = makehessiansystem(make(As), s)
-            getb(ls) .= b
-            dampen!(ls, 1e12 * max_diag(ls))
+            ls = hessianproblem(make(As), s)
+            ls.b .= b
+            damp!(ls, 1e12 * max_diag(ls))
             @test solve!(ls, s) == Success
-            @test norm(getx(ls) / norm(getx(ls)) - b / norm(b)) <= 1e-6
+            @test norm(ls.x / norm(ls.x) - b / norm(b)) <= 1e-6
         end
         for (make, s) in cd_jacobian_cases(T)
-            ls = makejacobiansystem(make(Js), CD_N, s)
+            ls = jacobianproblem(make(Js), CD_N, s)
             cd_fillj!(ls, Js, r)
-            dampen!(ls, 1e12 * max_diag(ls))
+            damp!(ls, 1e12 * max_diag(ls))
             @test solve!(ls, s) == Success
-            g = getb(ls)
-            dir = norm(getx(ls) / norm(getx(ls)) - g / norm(g))
+            g = ls.b
+            dir = norm(ls.x / norm(ls.x) - g / norm(g))
             if T === Float32 && s in (:auto, :qr)
                 # The limit of decision 15: the damped QR factorizes the stacked [R; √λ D^½ S], whose rows of R are small
                 # against the damping rows at a large λ, so their coupling is resolved to about eps(Float32)·λ/max_diag.
@@ -121,11 +122,11 @@ const CD_DAMPINGS = ((0.0, nothing), (0.37, nothing), (2.9, [1.0 + i / CD_N for 
                 # the direction is within 1e-3 of b on both Julia versions is 1e7 (6.9e-4 on 1.13, 6.1e-4 on 1.10; at
                 # 1e8, 9.9e-4 and 1.1e-3), asserted there; 1e-6 is kept for every other conditioned system.
                 @test dir < 0.2
-                ls7 = makejacobiansystem(make(Js), CD_N, s)
+                ls7 = jacobianproblem(make(Js), CD_N, s)
                 cd_fillj!(ls7, Js, r)
-                dampen!(ls7, 1e7 * max_diag(ls7))
+                damp!(ls7, 1e7 * max_diag(ls7))
                 @test solve!(ls7, s) == Success
-                @test norm(getx(ls7) / norm(getx(ls7)) - g / norm(g)) <= 1e-3
+                @test norm(ls7.x / norm(ls7.x) - g / norm(g)) <= 1e-3
             else
                 @test dir <= 1e-6
             end
@@ -143,18 +144,18 @@ const CD_DAMPINGS = ((0.0, nothing), (0.37, nothing), (2.9, [1.0 + i / CD_N for 
         # componentwise, the error of each x_i relative to itself; in Float64 the reference's own error is of the same size
         tol(T) = 32 * CD_N * eps(T) * cond(A64)
         for T in (Float64, Float32), (make, s) in cd_hessian_cases(T)
-            on, off = DLS.hessiansystem(make(Abad), s, true), DLS.hessiansystem(make(Abad), s, false)
-            getb(on) .= b; getb(off) .= b
+            on, off = Problem(DLS.hessiansystem(make(Abad), s, true)), Problem(DLS.hessiansystem(make(Abad), s, false))
+            on.b .= b; off.b .= b
             @test solve!(on, s) == Success && solve!(off, s) == Success
             if s === :qr
                 # Pivoted QR: conditioned, the diagonal is about 1 (decision 13's scale scales weak variables up), and
                 # the solve meets the reference in either type; off, the column order follows the unscaled diagonal and
                 # it does not (componentwise error 1.0, observed)
-                @test cd_relcomp(getx(on), ref) <= (T === Float64 ? 1e-9 : tol(T))
-                @test cd_relcomp(getx(off), ref) > 0.1
+                @test cd_relcomp(on.x, ref) <= (T === Float64 ? 1e-9 : tol(T))
+                @test cd_relcomp(off.x, ref) > 0.1
             else
-                @test cd_relcomp(getx(on), ref) <= tol(T)
-                @test getx(off) == getx(on)   # observed: no difference
+                @test cd_relcomp(on.x, ref) <= tol(T)
+                @test off.x == on.x   # observed: no difference
             end
         end
         # The Jacobian of the same scaling (columns scaled from 1e-6 to 1e6): every solver meets it with conditioning on, in
@@ -164,15 +165,15 @@ const CD_DAMPINGS = ((0.0, nothing), (0.37, nothing), (2.9, [1.0 + i / CD_N for 
         Jbad = J64 * D
         jref = Jbad \ r
         for T in (Float64, Float32), (make, s) in cd_jacobian_cases(T)
-            on, off = DLS.jacobiansystem(make(Jbad), CD_N, s, true), DLS.jacobiansystem(make(Jbad), CD_N, s, false)
+            on, off = Problem(DLS.jacobiansystem(make(Jbad), CD_N, s, true)), Problem(DLS.jacobiansystem(make(Jbad), CD_N, s, false))
             cd_fillj!(on, Jbad, r); cd_fillj!(off, Jbad, r)
             @test solve!(on, s) == Success
-            @test cd_relcomp(getx(on), jref) <= jtol(T)
+            @test cd_relcomp(on.x, jref) <= jtol(T)
             if T === Float32 && s in (:auto, :qr)
                 @test solve!(off, s) == NotPositiveDefinite
             else
                 @test solve!(off, s) == Success
-                @test cd_relcomp(getx(off), jref) <= jtol(T)
+                @test cd_relcomp(off.x, jref) <= jtol(T)
             end
         end
     end
@@ -188,43 +189,43 @@ const CD_DAMPINGS = ((0.0, nothing), (0.37, nothing), (2.9, [1.0 + i / CD_N for 
         Az[2, 2] = 1e-30
         Jz = copy(J64); Jz[:, 1] .= 0; Jz[:, 2] .= 0; Jz[1, 2] = 1e-15
         for (make, s) in cd_hessian_cases(T)
-            ls = makehessiansystem(make(Az), s)
-            getb(ls) .= b
+            ls = hessianproblem(make(Az), s)
+            ls.b .= b
             n0 = DLS.RESCALES[]
-            dampen!(ls, 0.0); solve!(ls, s)
-            dampen!(ls, 1e16)
-            @test solve!(ls, s) in (Success, Indefinite) && all(isfinite, getx(ls))
+            damp!(ls, 0.0); solve!(ls, s)
+            damp!(ls, 1e16)
+            @test solve!(ls, s) in (Success, Indefinite) && all(isfinite, ls.x)
             @test DLS.RESCALES[] > n0
             # after the rescale the system keeps the new scale: an earlier damping of the same fill still solves
-            dampen!(ls, 1e16); x1 = copy(getx(ls)); solve!(ls, s)
-            @test getx(ls) == x1
+            damp!(ls, 1e16); x1 = copy(ls.x); solve!(ls, s)
+            @test ls.x == x1
             for λ0 in (1e-6, 1e-20)
-                ls = makehessiansystem(make(Az), s)
-                getb(ls) .= b
-                dampen!(ls, λ0)
-                @test solve!(ls, s) in (Success, Indefinite) && all(isfinite, getx(ls))
-                dampen!(ls, 1e20 * λ0)
-                @test solve!(ls, s) in (Success, Indefinite) && all(isfinite, getx(ls))
+                ls = hessianproblem(make(Az), s)
+                ls.b .= b
+                damp!(ls, λ0)
+                @test solve!(ls, s) in (Success, Indefinite) && all(isfinite, ls.x)
+                damp!(ls, 1e20 * λ0)
+                @test solve!(ls, s) in (Success, Indefinite) && all(isfinite, ls.x)
             end
             (s in (:auto, :ldl) || (s === :cholesky && getA(ls) isa Matrix)) && !cd_cholmod(ls) && @test cd_allocs(ls, static(s)) == 0
         end
         for (make, s) in cd_jacobian_cases(T)
-            ls = makejacobiansystem(make(Jz), CD_N, s)
+            ls = jacobianproblem(make(Jz), CD_N, s)
             # With the stored scale the damping rows of the two weak columns would be about 1e12 times the others', and
             # the Float32 QR's rank test (relative to eps(Float32) times the largest |R_ii|) would read the damped system
             # as rank deficient (NotPositiveDefinite, before SP-D9); the recomputed scale equilibrates them
             cd_fillj!(ls, Jz, r)
-            dampen!(ls, 0.0); solve!(ls, s)
-            dampen!(ls, 1e16)
+            damp!(ls, 0.0); solve!(ls, s)
+            damp!(ls, 1e16)
             @test solve!(ls, s) == Success
-            @test all(isfinite, getx(ls))
+            @test all(isfinite, ls.x)
             for λ0 in (1e-6, 1e-20)
                 cd_fillj!(ls, Jz, r)
-                dampen!(ls, λ0)
-                @test solve!(ls, s) == Success && all(isfinite, getx(ls))
-                dampen!(ls, 1e20 * λ0)
+                damp!(ls, λ0)
+                @test solve!(ls, s) == Success && all(isfinite, ls.x)
+                damp!(ls, 1e20 * λ0)
                 @test solve!(ls, s) == Success
-                @test all(isfinite, getx(ls))
+                @test all(isfinite, ls.x)
             end
             getJ(getA(ls)) isa Matrix && @test cd_allocs(ls, static(s)) == 0
         end
@@ -248,29 +249,29 @@ const CD_DAMPINGS = ((0.0, nothing), (0.37, nothing), (2.9, [1.0 + i / CD_N for 
         cases = vcat([(make(A64), s, false) for (make, s) in cd_hessian_cases(T)],
                      [(make(J64), s, true) for (make, s) in cd_jacobian_cases(T)])
         for (P, s, isjac) in cases
-            ls = isjac ? makejacobiansystem(P, CD_N, s) : makehessiansystem(P, s)
-            isjac ? cd_fillj!(ls, J64, r) : (getb(ls) .= b)
-            dampen!(ls, 0.0); @test solve!(ls, s) == Success
+            ls = isjac ? jacobianproblem(P, CD_N, s) : hessianproblem(P, s)
+            isjac ? cd_fillj!(ls, J64, r) : (ls.b .= b)
+            damp!(ls, 0.0); @test solve!(ls, s) == Success
             n0 = DLS.RESCALES[]
             for λ in sweep
-                dampen!(ls, λ * max_diag(ls)); @test solve!(ls, s) == Success
+                damp!(ls, λ * max_diag(ls)); @test solve!(ls, s) == Success
             end
             @test DLS.RESCALES[] == n0   # never recomputed
-            dampen!(ls, nearly(ls)); solve!(ls, s); x1 = copy(getx(ls))
+            damp!(ls, nearly(ls)); solve!(ls, s); x1 = copy(ls.x)
             cs0 = copy(scaleof(ls, isjac))
-            dampen!(ls, far(ls)); @test solve!(ls, s) == Success
+            damp!(ls, far(ls)); @test solve!(ls, s) == Success
             @test DLS.RESCALES[] == n0 + 1
-            dampen!(ls, far(ls)); solve!(ls, s)
+            damp!(ls, far(ls)); solve!(ls, s)
             @test DLS.RESCALES[] == n0 + 1   # the new scale is kept
-            dampen!(ls, nearly(ls)); @test solve!(ls, s) == Success
+            damp!(ls, nearly(ls)); @test solve!(ls, s) == Success
             @test DLS.RESCALES[] == n0 + 2
             cs1 = scaleof(ls, isjac)
             @test cs1 != cs0 && cs1 == DLS.conditioning_scale.((isjac ? vec(sum(abs2, Float64.(P); dims = 1)) : diag(Float64.(P))) .+ nearly(ls), T)
             # The same damping, solved with another scale: identical where conditioning is exact, to rounding otherwise
             if exact(ls, s)
-                @test getx(ls) == x1
+                @test ls.x == x1
             else
-                @test cd_relerr(getx(ls), x1) <= 64 * CD_N * eps(T) * (isjac ? cond(J64)^2 : cond(A64))
+                @test cd_relerr(ls.x, x1) <= 64 * CD_N * eps(T) * (isjac ? cond(J64)^2 : cond(A64))
             end
             if isjac && P isa Matrix && s in (:auto, :qr)
                 # the held factorization was rescaled, not refactorized
@@ -285,28 +286,27 @@ const CD_DAMPINGS = ((0.0, nothing), (0.37, nothing), (2.9, [1.0 + i / CD_N for 
     end
 
     @testset "the scale is computed once per fill" begin
-        ls = DLS.hessiansystem(copy(A64), :cholesky, true)
-        getb(ls) .= b
-        dampen!(ls, 0.0); solve!(ls, :cholesky); s0 = copy(ls.cs)
-        dampen!(ls, 1e3 * max_diag(ls)); solve!(ls, :cholesky)
+        ls = Problem(DLS.hessiansystem(copy(A64), :cholesky, true))
+        ls.b .= b
+        damp!(ls, 0.0); solve!(ls, :cholesky); s0 = copy(ls.cs)
+        damp!(ls, 1e3 * max_diag(ls)); solve!(ls, :cholesky)
         @test ls.cs == s0   # reused for a later damping
-        zero!(ls); getA(ls) .= A64; getb(ls) .= b
+        zero!(ls); getA(ls) .= A64; ls.b .= b
         solve!(ls, :cholesky)   # first solve of the new fill, at λ₀ = 1e3·max_diag
         @test ls.cs != s0 && ls.cs == DLS.conditioning_scale.(diag(A64) .+ 1e3 * maximum(diag(A64)), Float64)
-        J = DLS.jacobiansystem(copy(J64), CD_N, :qr, true)
-        cd_fillj!(J, J64, r); dampen!(J, 0.5); solve!(J, :qr); s1 = copy(getA(J).ws.cs)
-        dampen!(J, 50.0); solve!(J, :qr)
+        J = Problem(DLS.jacobiansystem(copy(J64), CD_N, :qr, true))
+        cd_fillj!(J, J64, r); damp!(J, 0.5); solve!(J, :qr); s1 = copy(getA(J).ws.cs)
+        damp!(J, 50.0); solve!(J, :qr)
         @test getA(J).ws.cs == s1 && getA(J).ws.nfactor == 1   # not refactorized per damping
         @test s1 == DLS.conditioning_scale.(vec(sum(abs2, J64; dims = 1)) .+ 0.5, Float64)
     end
 
     @testset "the copies keep the switch" begin
         for on in (false, true)
-            for ls in (DLS.hessiansystem(copy(A64), :auto, on), DLS.hessiansystem(sparse(A64), :auto, on),
-                       DLS.jacobiansystem(copy(J64), CD_N, :qr, on), DLS.jacobiansystem(copy(J64), CD_N, :cholesky, on),
-                       DLS.jacobiansystem(sparse(J64), CD_N, :qr, on))
+            for ls in (Problem(DLS.hessiansystem(copy(A64), :auto, on)), Problem(DLS.hessiansystem(sparse(A64), :auto, on)),
+                       Problem(DLS.jacobiansystem(copy(J64), CD_N, :qr, on)), Problem(DLS.jacobiansystem(copy(J64), CD_N, :cholesky, on)),
+                       Problem(DLS.jacobiansystem(sparse(J64), CD_N, :qr, on)))
                 @test ls.condition == on && copy_structure(ls).condition == on
-                @test sharex(copy_structure(ls), makehessiansystem(copy(A64), :auto)).condition == on
             end
         end
         # The static systems are not conditioned

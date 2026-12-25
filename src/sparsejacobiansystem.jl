@@ -196,10 +196,10 @@ end
 
 The Jacobian linear system of a residual-and-Jacobian problem with a sparse Jacobian prototype: the normal
 equations `(JᵀJ + λD) x = Jᵀr`, with `JᵀJ` never formed. `getA(ls)` is a
-[`SparseJacobianStorage`](@ref) holding `J` (the given matrix, used as storage) and `r`; `getb(ls)`
-is the gradient `Jᵀr`.
+[`SparseJacobianStorage`](@ref) holding `J` (the given matrix, used as storage) and `r`; the `b`
+it is solved for is their gradient `Jᵀr`.
 
-`solve!(ls, :auto)` (or `:qr`) solves `min ‖[J; √λ D^½] x − [r; 0]‖` by SuiteSparse's SPQR. The
+A solve with `:auto` (or `:qr`) solves `min ‖[J; √λ D^½] x − [r; 0]‖` by SuiteSparse's SPQR. The
 column ordering and symbolic analysis of the augmented pattern are done once, at construction;
 each solve runs SPQR's numeric factorization, so a retry with another `λ` costs a full numeric
 factorization (unlike the dense system, which refactors only an `n × n` block). SPQR allocates
@@ -215,14 +215,10 @@ tolerance, and a `NaN` or `Inf` in `J` or `r` returns `NotPositiveDefinite` with
 stores: writing any other entry inserts it, which changes the pattern, and `gradient!` throws an
 `ArgumentError`.
 """
-mutable struct SparseJacobianLinearSystem{W, T} <: AbstractJacobianLinearSystem
-    const A::SparseJacobianStorage{T}
-    const b::Vector{Float64}
-    const x::Vector{Float64}
-    const solver_ws::W            # an iterative solver's workspace (`makejacobianws`), or nothing for SPQR
-    const condition::Bool         # the internal switch of the conditioning (conditioning.jl)
-    lambda::Float64
-    scaling::Union{Nothing, Vector{Float64}}
+struct SparseJacobianLinearSystem{W, T} <: AbstractJacobianLinearSystem
+    A::SparseJacobianStorage{T}
+    solver_ws::W                  # an iterative solver's workspace (`makejacobianws`), or nothing for SPQR
+    condition::Bool               # the internal switch of the conditioning (conditioning.jl)
 end
 # `T` is the element type of J: SPQR (`:auto`, `:qr`) is Float64 only (precision.jl), an iterative solver may offer
 # Float32
@@ -230,7 +226,7 @@ function SparseJacobianLinearSystem(J::SparseMatrixCSC{T, Int}; linsolver = :aut
     m, n = size(J)
     spqr = needsqr(linsolver) ? SPQRWorkspace(J) : nothing   # an iterative solver needs no analysis
     A = SparseJacobianStorage(J, zeros(m), zeros(m), SparseJacobianWorkspace(spqr, J))
-    return SparseJacobianLinearSystem(A, zeros(n), zeros(n), makejacobianws(m, n, linsolver, T, condition), condition, 0.0, nothing)
+    return SparseJacobianLinearSystem(A, makejacobianws(m, n, linsolver, T, condition), condition)
 end
 
 makejacobiansystem(J::SparseMatrixCSC, n, linsolver) = jacobiansystem(J, n, linsolver, true)
@@ -242,7 +238,7 @@ function jacobiansystem(J::SparseMatrixCSC{T, Int}, n, linsolver, condition::Boo
 end
 isfinitesystem(ls::SparseJacobianLinearSystem) = all(isfinite, nonzeros(ls.A.J)) && all(isfinite, ls.A.r)
 
-zero!(ls::SparseJacobianLinearSystem) = (fill!(ls.b, 0.0); markstale!(ls.A); ls)
+zero!(ls::SparseJacobianLinearSystem) = (markstale!(ls.A); ls)
 
 # The trial system: its own J (same pattern and entries), r, b and column norms; the SPQR state
 # is shared
@@ -251,9 +247,8 @@ function copy_structure(ls::SparseJacobianLinearSystem)
     m, n = size(A.J)
     J = copy(A.J)
     At = SparseJacobianStorage(J, zeros(m), zeros(m), SparseJacobianWorkspace(A.ws.spqr, J))
-    return SparseJacobianLinearSystem(At, zeros(length(ls.b)), ls.x, ls.solver_ws, ls.condition, ls.lambda, ls.scaling)
+    return SparseJacobianLinearSystem(At, ls.solver_ws, ls.condition)
 end
-sharex(ls::SparseJacobianLinearSystem, from) = ls.x === from.x ? ls : SparseJacobianLinearSystem(ls.A, ls.b, from.x, ls.solver_ws, ls.condition, ls.lambda, ls.scaling)
 
 # The gradient Jᵀr, after checking that the linearization kept J's pattern
 function gradient!(g::AbstractVector, A::SparseJacobianStorage)
@@ -261,10 +256,11 @@ function gradient!(g::AbstractVector, A::SparseJacobianStorage)
     return jtr!(g, A.J, A.r)
 end
 
-function solve!(ls::SparseJacobianLinearSystem, ::Union{StaticSymbol{:auto}, StaticSymbol{:qr}})
+function solve!(x, ls::SparseJacobianLinearSystem, b, ::Union{StaticSymbol{:auto}, StaticSymbol{:qr}}, lambda::Float64, scaling)
+    checkvectors(x, ls, b, scaling)
     A = ls.A
     if !(all(isfinite, nonzeros(A.J)) && all(isfinite, A.r))
-        fill!(ls.x, NaN)
+        fill!(x, NaN)
         return NotPositiveDefinite
     end
     sp = A.ws.spqr
@@ -275,20 +271,19 @@ function solve!(ls::SparseJacobianLinearSystem, ::Union{StaticSymbol{:auto}, Sta
         # every solve, so a new scale needs nothing else
         cs = A.ws.cs
         d = colnorms2!(A)
-        if !A.ws.scalestale && scale_drifted(j -> d[j], cs, ls.lambda, ls.scaling, Float64)
+        if !A.ws.scalestale && scale_drifted(j -> d[j], cs, lambda, scaling, Float64)
             Threads.atomic_add!(RESCALES, 1)
             A.ws.scalestale = true
         end
         if A.ws.scalestale
-            lambda = max(ls.lambda, 0.0)
             @inbounds for j in eachindex(cs)
-                cs[j] = conditioning_scale(d[j] + damping_entry(lambda, ls.scaling, j), Float64)
+                cs[j] = conditioning_scale(d[j] + damping_entry(max(lambda, 0.0), scaling, j), Float64)
             end
             A.ws.scalestale = false
         end
-        return spqr_solve!(ls.x, sp, A.J, A.r, max(ls.lambda, 0.0), ls.scaling, cs)
+        return spqr_solve!(x, sp, A.J, A.r, max(lambda, 0.0), scaling, cs)
     end
-    return spqr_solve!(ls.x, sp, A.J, A.r, max(ls.lambda, 0.0), ls.scaling)
+    return spqr_solve!(x, sp, A.J, A.r, max(lambda, 0.0), scaling)
 end
 
 """
@@ -349,6 +344,6 @@ function spqr_solve!(x::AbstractVector, sp::SPQRWorkspace, J::SparseMatrixCSC{Fl
     return Success
 end
 
-function solve!(ls::SparseJacobianLinearSystem, ::StaticSymbol{S}) where S
+function solve!(x, ls::SparseJacobianLinearSystem, b, ::StaticSymbol{S}, lambda::Float64, scaling) where S
     throw(ArgumentError("linsolver = :$S is not supported by a SparseJacobianLinearSystem; use :auto or :qr."))
 end

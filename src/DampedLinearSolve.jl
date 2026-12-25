@@ -21,11 +21,11 @@ export AbstractLinearSystem, SolveStatus, Success, NotPositiveDefinite, Indefini
 export makehessiansystem, makejacobiansystem, structurekey
 export checkhessian, checkjacobian, check_jacobian_linsolver, jacobian_ncols, jacobian_nrows
 export checklinsolver, validatelinsolver
-export getA, getb, getx, zero!, getJ, getr, gradient!, markstale!
-export dampen!, solve!
-export zero!!, dampen!!, solve!!, getdiag!!, setx!!, setsystem, setgradient, fillsbyvalue
+export getA, zero!, getJ, getr, gradient!, markstale!, zerovector
+export solve!
+export zero!!, solve!!, factorize!!, getdiag!!, sethessian, fillsbyvalue
 export max_diag, getdiag!, quadform, quadratic_model_change, dampingfloor, isfinitesystem, systemeltype
-export copy_structure, sharex
+export copy_structure
 export check_linear_system, conformance_matrix, conformance_fill!, conformance_fillb!, conformance_traits
 
 # Utilities

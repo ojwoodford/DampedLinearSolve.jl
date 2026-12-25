@@ -3,6 +3,8 @@ import DampedLinearSolve: solve!   # Pardiso, which other test files load, expor
 
 # A dense or sparse system that keeps the factorization of its undamped `A` (`keepfactor`): the same solutions as
 # without it, bit for bit. (The static system's is tested in valuesystem.jl.)
+include("problem.jl")
+
 @testset "keptfactor.jl" begin
     DLS = DampedLinearSolve
     n = 30
@@ -15,8 +17,8 @@ import DampedLinearSolve: solve!   # Pardiso, which other test files load, expor
     sc = [1.0 + i for i in 1:n]
     prototype(storage, T) = storage === :dense ? zeros(T, n, n) : SparseMatrixCSC{T, Int}(sparse(band .!= 0))
     setA!(ls, H) = (A = getA(ls); A isa Matrix ? copyto!(A, H) : (for j in 1:n, k in nzrange(A, j); nonzeros(A)[k] = H[rowvals(A)[k], j]; end); ls)
-    fill_!(ls, H, b) = (zero!(ls); setA!(ls, H); copyto!(getb(ls), b); ls)
-    sol(ls, s) = (st = solve!(ls, s); (copy(getx(ls)), st))
+    fill_!(ls, H, b) = (zero!(ls); setA!(ls, H); copyto!(ls.b, b); ls)
+    sol(ls, s) = (st = solve!(ls, s); (copy(ls.x), st))
     isvalid(ls) = ls.factor.valid
     offered(T, storage, s) = DLS.offers_eltype(T, storage, s)
     resolve_allocs(ls, s) = (solve!(ls, s); @allocated solve!(ls, s))
@@ -26,7 +28,7 @@ import DampedLinearSolve: solve!   # Pardiso, which other test files load, expor
         offered(T, storage, s) || continue
         condition || T === Float64 || continue # Too badly scaled for an unconditioned Float32 factorization
         @testset "$storage, $T, :$name, condition = $condition" begin
-            new(keep) = DLS.hessiansystem(prototype(storage, T), s, condition, static(keep))
+            new(keep) = Problem(DLS.hessiansystem(prototype(storage, T), s, condition, static(keep)))
             plain, kept = new(false), new(true)
             @test plain.factor === nothing && kept.factor isa DLS.KeptFactorization
             same() = isequal(sol(kept, s), sol(plain, s))
@@ -34,31 +36,31 @@ import DampedLinearSolve: solve!   # Pardiso, which other test files load, expor
             ldl = name === :ldl || plain.solver_ws isa DLS.LDLFactorizations.LDLFactorization # a sparse Float32 :auto may be LDLᵀ
             # Several matrices in turn on one system: each fill begins without a factor
             for (H, status) in ((spd, DLS.Success), (2.5 * spd, DLS.Success), (indefinite, ldl ? DLS.Indefinite : DLS.NotPositiveDefinite), (spd, DLS.Success))
-                both(ls -> (fill_!(ls, H, b1); dampen!(ls, 0.0)))
+                both(ls -> (fill_!(ls, H, b1); damp!(ls, 0.0)))
                 @test !isvalid(kept)
                 # A damped solve neither computes a factor nor uses one
-                both(ls -> dampen!(ls, 0.5, sc))
+                both(ls -> damp!(ls, 0.5, sc))
                 @test same() && !isvalid(kept)
-                both(ls -> dampen!(ls, 0.0))
+                both(ls -> damp!(ls, 0.0))
                 @test same() && isvalid(kept) == (status != DLS.NotPositiveDefinite)
                 @test last(sol(kept, s)) == status
                 # A new b alone keeps it, and so do damped solves, which overwrite the system's scratch
                 for (b, damping) in ((b2, (0.0,)), (b3, (0.25, sc)), (b1, (0.0,)), (b2, (0.5,)), (b3, (0.0,)))
-                    both(ls -> (copyto!(getb(ls), b); dampen!(ls, damping...)))
+                    both(ls -> (copyto!(ls.b, b); damp!(ls, damping...)))
                     @test same() && isvalid(kept) == (status != DLS.NotPositiveDefinite)
                 end
                 # A right-hand side that is not finite is a failed solve, and the factor stays
-                both(ls -> getb(ls)[3] = NaN)
+                both(ls -> ls.b[3] = NaN)
                 @test last(sol(kept, s)) == last(sol(plain, s)) == DLS.NotPositiveDefinite
-                both(ls -> copyto!(getb(ls), b1))
+                both(ls -> copyto!(ls.b, b1))
                 @test same()
             end
             # After a damping so large that the conditioning scale is computed again, an undamped solve with the kept factor
             # is still that of a fresh fill. (Without one it has the later scale, by which `:ldl` may pivot differently.)
             for H in (ldl ? (spd, indefinite) : (spd,))
                 fill_!(kept, H, b1); solve!(kept, s)
-                dampen!(kept, 1e8, sc); solve!(kept, s)
-                dampen!(kept, 0.0); copyto!(getb(kept), b2)
+                damp!(kept, 1e8, sc); solve!(kept, s)
+                damp!(kept, 0.0); copyto!(kept.b, b2)
                 @test isequal(sol(kept, s), sol(fill_!(new(false), H, b2), s))
             end
             fill_!(kept, spd, b1); solve!(kept, s)
@@ -66,18 +68,10 @@ import DampedLinearSolve: solve!   # Pardiso, which other test files load, expor
             before = sol(kept, s)
             setA!(kept, 4 * spd)
             @test isequal(sol(kept, s), before)
-            dampen!(kept, 1e-3)
+            damp!(kept, 1e-3)
             @test sol(kept, s)[1] != before[1]
-            dampen!(kept, 0.0)
-            # A `sharex` form shares `A`, so it shares the factor, whichever of the two is filled or solves first
-            shared = sharex(kept, new(true))
-            @test shared !== kept && shared.factor === kept.factor
-            fill_!(shared, spd, b1)
-            @test !isvalid(kept)
+            damp!(kept, 0.0)
             fill_!(plain, spd, b1)
-            @test isequal(sol(shared, s), sol(plain, s)) && isvalid(kept) && same()
-            zero!(kept)
-            @test !isvalid(shared)
             # A structure copy has an `A` of its own, and no place for a factor
             copy_ = copy_structure(fill_!(kept, spd, b1))
             @test copy_.factor === nothing && getA(copy_) !== getA(kept)

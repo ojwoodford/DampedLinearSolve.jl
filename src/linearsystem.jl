@@ -6,53 +6,42 @@ linsolver_symbol(s::StaticSymbol) = dynamic(s)
 
 abstract type AbstractLinearSystem end
 function solve! end
-function dampen! end
 
+# A system is the matrix of the problem, with its solver's workspace, its conditioning scale and its factor. The right-hand
+# side `b`, the solution `x` and the damping (`λ`, with a Marquardt scaling or `nothing`) belong to the caller, who hands
+# them to each solve: `solve!(x, ls, b, linsolver, λ, scaling)`.
+#
 # The systems are parametric in `T`, the element type of `A` (and of its copies and factorization): Float64 or
 # Float32 (precision.jl). `b` and `x`, the damping `λ` and a Marquardt scaling are Float64 whatever `T` is. A
 # solve narrows `b` into the scratch `rhs` (in `T`), solves there, and widens the result into `x`.
 
 # Static linear system: an immutable value (improvements.md item 19, stage 3). `A` is the lower triangle of the symmetric
-# matrix (an `SHermitianCompact` in `T`), `b` and `x` are `SVector`s in Float64. The damping is `lambda` and, when
-# `scaled`, the Marquardt scaling `scaling`: the scaling is always an `SVector`, and `scaled` says whether it applies, so
-# that the type of the system is the same whichever `dampen!!` set it. A function of the contract that changes the
-# system returns a new value (its `!!` form); the `!` forms are not defined for it. It is filled by value
-# (`setsystem`, or `setgradient` for a new `b` alone), not through `getA` and `getb`, which return values.
-# `factor` is `nothing`, or, for a system built with `keepfactor = static(true)`, a `KeptFactor`: the Cholesky factor of
-# the undamped `A`, once an undamped solve has computed it. What sets a new `A` drops it; everything else carries it. It
-# is a type parameter, so that a system that keeps no factor has the size it would have without the field.
+# matrix (an `SHermitianCompact` in `T`). It is filled by value (`sethessian`), not through `getA`, which returns a value.
+# `factor` is `nothing`, or, for a system that `factorize!!` returned, a `KeptFactor`: the Cholesky factor of the
+# undamped `A`. It is a type parameter, so that a system without a factor has no room for one, and a function that sets a
+# new `A` returns a system without it.
 struct StaticLinearSystem{N, T, L, F} <: AbstractLinearSystem
     A::SHermitianCompact{N, T, L}
-    b::SVector{N, Float64}
-    x::SVector{N, Float64}
-    lambda::Float64
-    scaling::SVector{N, Float64}
-    scaled::WordFlag
     factor::F
 end
 trianglesize(N) = (N * (N + 1)) >> 1
-StaticLinearSystem{N, T}() where {N, T} = StaticLinearSystem{N, T}(nothing)
-function StaticLinearSystem{N, T}(factor::F) where {N, T, F}
+function StaticLinearSystem{N, T}() where {N, T}
     L = trianglesize(N)
-    z = zero(SVector{N, Float64})
-    return StaticLinearSystem{N, T, L, F}(SHermitianCompact{N, T, L}(zero(SVector{L, T})), z, z, 0.0, z, false, factor)
+    return StaticLinearSystem{N, T, L, Nothing}(SHermitianCompact{N, T, L}(zero(SVector{L, T})), nothing)
 end
 StaticLinearSystem{N}() where N = StaticLinearSystem{N, Float64}()
 
-# The factor a static system keeps: `factors`, the upper triangular matrix that `cholesky` returned, when `valid`
+# The factor a static system keeps: `factors`, the upper triangular matrix that `cholesky` returned, `valid` when `A` is
+# positive definite
 struct KeptFactor{N, T, N2}
     factors::SMatrix{N, N, T, N2}
     valid::WordFlag
 end
-KeptFactor{N, T}() where {N, T} = KeptFactor{N, T, N * N}(zero(SMatrix{N, N, T, N * N}), false)
-# The system's `factor` field when its `A` is replaced: no factor
-@inline dropfactor(::Nothing) = nothing
-@inline dropfactor(k::KeptFactor{N, T, N2}) where {N, T, N2} = KeptFactor{N, T, N2}(k.factors, false)
 
 # The factor a dense or sparse system keeps (`keepfactor = static(true)`), of its undamped `A`: `ws`, storage of its own
 # (a damped solve overwrites the system's scratch), `cs`, the conditioning scale it was computed with, and the status of
 # its solves, `Success` or `Indefinite`, when `valid`. `zero!`, which begins a new fill of `A`, clears `valid`. It is
-# mutable, so the systems that share an `A` (`sharex`) share it.
+# mutable, as the system's scale is.
 mutable struct KeptFactorization{WS}
     const ws::WS
     const cs::Vector{Float64}
@@ -71,33 +60,21 @@ KeptFactorization(ws, n::Integer) = KeptFactorization(ws, Vector{Float64}(undef,
 # system that keeps none has the size it would have without the field.
 mutable struct DenseLinearSystem{T, W, F} <: AbstractLinearSystem
     const A::Matrix{T}
-    const b::Vector{Float64}
-    const x::Vector{Float64}
     const A_scratch::Matrix{T}
     const rhs::Vector{T}
     const cs::Vector{Float64}
     const condition::Bool
     const solver_ws::W
-    lambda::Float64
-    scaling::Union{Nothing, Vector{Float64}}
     scalevalid::Bool
     const factor::F
 end
-function DenseLinearSystem{T}(A::Matrix{T}, b::Vector{Float64}, x::Vector{Float64}, A_scratch::Matrix{T}, solver_ws::W, lambda, scaling; condition::Bool=true, factor::F=nothing) where {T, W, F}
-    n = length(b)
-    return DenseLinearSystem{T, W, F}(A, b, x, A_scratch, Vector{T}(undef, n), Vector{Float64}(undef, n), condition, solver_ws, lambda, scaling, false, factor)
+function DenseLinearSystem{T}(A::Matrix{T}; solver_ws::W=nothing, condition::Bool=true, factor::F=nothing) where {T, W, F}
+    n = LinearAlgebra.checksquare(A)
+    return DenseLinearSystem{T, W, F}(A, Matrix{T}(undef, n, n), Vector{T}(undef, n), Vector{Float64}(undef, n), condition, solver_ws, false, factor)
 end
-function DenseLinearSystem{T}(A::Matrix{T}, b::Vector{Float64}, x::Vector{Float64}, A_scratch::Matrix{T}, lambda, scaling; condition::Bool=true) where T
-    return DenseLinearSystem{T}(A, b, x, A_scratch, nothing, lambda, scaling; condition)
-end
-function DenseLinearSystem{T}(n::Integer; solver_ws=nothing, condition::Bool=true, factor=nothing) where T
-    return DenseLinearSystem{T}(Matrix{T}(undef, n, n), Vector{Float64}(undef, n), Vector{Float64}(undef, n), Matrix{T}(undef, n, n), solver_ws, 0.0, nothing; condition, factor)
-end
-function DenseLinearSystem{T}(A::Matrix{T}, b::Vector{Float64}, x::Vector{Float64}, A_scratch::Matrix{T}=Matrix{T}(undef, size(A)); solver_ws=nothing, condition::Bool=true, factor=nothing) where T
-    return DenseLinearSystem{T}(A, b, x, A_scratch, solver_ws, 0.0, nothing; condition, factor)
-end
+DenseLinearSystem{T}(n::Integer; kwargs...) where T = DenseLinearSystem{T}(Matrix{T}(undef, n, n); kwargs...)
 DenseLinearSystem(n::Integer; kwargs...) = DenseLinearSystem{Float64}(n; kwargs...)
-DenseLinearSystem(A::Matrix{T}, b::Vector{Float64}, x::Vector{Float64}; kwargs...) where T = DenseLinearSystem{T}(A, b, x; kwargs...)
+DenseLinearSystem(A::Matrix{T}; kwargs...) where T = DenseLinearSystem{T}(A; kwargs...)
 
 # Sparse linear system. A direct solve factorizes `Aw`, a matrix of A's pattern with values of its own, into which it
 # writes the conditioned, damped matrix, so `A` is never written; `rhs` and `sol` (length n, in `T`) are the
@@ -108,8 +85,6 @@ DenseLinearSystem(A::Matrix{T}, b::Vector{Float64}, x::Vector{Float64}; kwargs..
 # in the dense system.
 mutable struct SparseLinearSystem{T, Ti, SWS, F} <: AbstractLinearSystem
     const A::SparseMatrixCSC{T, Ti}
-    const b::Vector{Float64}
-    const x::Vector{Float64}
     const diag_inds::Vector{Ti}
     const solver_ws::SWS
     const diag_cache::Vector{T}
@@ -118,16 +93,14 @@ mutable struct SparseLinearSystem{T, Ti, SWS, F} <: AbstractLinearSystem
     const sol::Vector{T}
     const cs::Vector{Float64}
     const condition::Bool
-    lambda::Float64
-    scaling::Union{Nothing, Vector{Float64}}
     scalevalid::Bool
     const factor::F
 end
-function SparseLinearSystem(A::SparseMatrixCSC{T, Ti}, b::Vector{Float64}, x::Vector{Float64}, diag_inds::Vector{Ti}, solver_ws::SWS, diag_cache::Vector{T}=copy(A.nzval[diag_inds]); condition::Bool=true, factor::F=nothing) where {T, Ti, SWS, F}
-    n = length(b)
+function SparseLinearSystem(A::SparseMatrixCSC{T, Ti}, diag_inds::Vector{Ti}, solver_ws::SWS, diag_cache::Vector{T}=copy(A.nzval[diag_inds]); condition::Bool=true, factor::F=nothing) where {T, Ti, SWS, F}
+    n = size(A, 1)
     Aw = SparseMatrixCSC(A.m, A.n, A.colptr, A.rowval, similar(A.nzval))
-    return SparseLinearSystem{T, Ti, SWS, F}(A, b, x, diag_inds, solver_ws, diag_cache, Aw, Vector{T}(undef, n), Vector{T}(undef, n),
-                                             Vector{Float64}(undef, n), condition, 0.0, nothing, false, factor)
+    return SparseLinearSystem{T, Ti, SWS, F}(A, diag_inds, solver_ws, diag_cache, Aw, Vector{T}(undef, n), Vector{T}(undef, n),
+                                             Vector{Float64}(undef, n), condition, false, factor)
 end
 
 systemeltype(::StaticLinearSystem{N, T}) where {N, T} = T
@@ -215,11 +188,10 @@ makesparsews(A, s::Symbol) = makesparsews(A, static(s))
 # static systems are never conditioned and ignore it.
 makehessiansystem(H::AbstractMatrix, linsolver; keepfactor::StaticBool = False()) = keptsystem(keepfactor, H, linsolver)
 makehessiansystem(n::Union{Integer, StaticInt}, linsolver; keepfactor::StaticBool = False()) = keptsystem(keepfactor, n, linsolver)
-# With `keepfactor`, the system with a place for its factor
+# With `keepfactor`, the system with a place for its factor (a static system needs none: `factorize!!` returns one that has it)
 keptsystem(::False, H, linsolver) = hessiansystem(H, linsolver, true)
-keptsystem(::True, H::Union{StaticMatrix, StaticInt}, linsolver) = withkeptfactor(hessiansystem(H, linsolver, true))
+keptsystem(::True, H::Union{StaticMatrix, StaticInt}, linsolver) = hessiansystem(H, linsolver, true)
 keptsystem(::True, H, linsolver) = hessiansystem(H, linsolver, true, True())
-withkeptfactor(::StaticLinearSystem{N, T}) where {N, T} = StaticLinearSystem{N, T}(KeptFactor{N, T}())
 
 function hessiansystem(H::SparseMatrixCSC{T}, linsolver, condition::Bool, keep::StaticBool = False()) where T
     check_eltype(T, "The sparse Hessian prototype")
@@ -228,7 +200,7 @@ function hessiansystem(H::SparseMatrixCSC{T}, linsolver, condition::Bool, keep::
     sym = static(linsolver_symbol(linsolver))
     ws = makesparsews(A, sym)
     diag_cache = copy(A.nzval[diag_inds])
-    return SparseLinearSystem(A, zeros(Float64, size(A, 1)), zeros(Float64, size(A, 1)), diag_inds, ws, diag_cache; condition, factor = keptsparse(keep, A, sym))
+    return SparseLinearSystem(A, diag_inds, ws, diag_cache; condition, factor = keptsparse(keep, A, sym))
 end
 
 # A static prototype gives the type of the static system, which holds its own values (an `MMatrix` is not written)
@@ -249,7 +221,7 @@ function hessiansystem(H::Matrix{T}, linsolver, condition::Bool, keep::StaticBoo
     check_eltype(T, "The dense Hessian prototype")
     check_offers(T, :dense, linsolver)
     n = size(H, 1)
-    return DenseLinearSystem{T}(H, zeros(Float64, n), zeros(Float64, n); solver_ws=makedensews(n, linsolver, T), condition, factor=keptdense(keep, n, static(linsolver_symbol(linsolver)), T))
+    return DenseLinearSystem{T}(H; solver_ws=makedensews(n, linsolver, T), condition, factor=keptdense(keep, n, static(linsolver_symbol(linsolver)), T))
 end
 
 # Another dense prototype (a `Diagonal`, a `Symmetric`, ...) is copied into a `Matrix` of its element type
@@ -275,8 +247,10 @@ keptsparse(::StaticBool, A, linsolver) = nothing
 keptsparse(::True, A, linsolver::KeptSolver) = KeptFactorization(makesparsews(A, linsolver), size(A, 1))
 
 getA(ls::AbstractLinearSystem) = ls.A
-getb(ls::AbstractLinearSystem) = ls.b
-getx(ls::AbstractLinearSystem) = ls.x
+
+# A zero vector of the type and length of the system's `b` and `x`: a new array, or a value for a static system
+zerovector(ls::AbstractLinearSystem) = zeros(Float64, size(getA(ls), 1))
+zerovector(::StaticLinearSystem{N}) where N = zero(SVector{N, Float64})
 
 # Whether every stored value of the system's matrix is finite. An optimizer asks after a failed solve:
 # damping cannot repair a non-finite matrix, so they stop retrying (each system type has a method).
@@ -286,58 +260,65 @@ isfinitesystem(ls::SparseLinearSystem) = all(isfinite, nonzeros(ls.A))
 
 
 function zero!(ls::AbstractLinearSystem)
-    fill!(getb(ls), zero(eltype(getb(ls))))
     fill!(getA(ls), zero(eltype(getA(ls))))
     return ls
 end
 function zero!(ls::DenseLinearSystem)
-    fill!(getb(ls), zero(eltype(getb(ls))))
     fill!(getA(ls), zero(eltype(getA(ls))))
     ls.scalevalid = false
     dropfactor!(ls.factor)
     return ls
 end
 function zero!(ls::SparseLinearSystem)
-    fill!(ls.b, zero(eltype(ls.b)))
     fill!(ls.A.nzval, zero(eltype(ls.A.nzval)))
     ls.scalevalid = false
     dropfactor!(ls.factor)
     return ls
 end
 
-# Unified damping interface: dampen! records, solve! applies
-dampen!(ls::AbstractLinearSystem, lambda::Real) = (ls.lambda = convert(eltype(getb(ls)), lambda); ls.scaling = nothing; ls)
-dampen!(ls::AbstractLinearSystem, lambda::Real, scaling) = (ls.lambda = convert(eltype(getb(ls)), lambda); ls.scaling = scaling; ls)
-
-# The may-mutate forms of the contract (`!!`). Each returns the system (`solve!!` the system and the status), and the
-# caller uses what is returned. A system that is a mutable object implements the `!` forms: these generic methods call
-# them and return the same object, so every such system meets the `!!` forms with no method of its own. A system that
-# is an immutable value (the static Hessian system) implements the `!!` forms only, and returns a new value.
+# The may-mutate forms of the contract (`!!`). Each returns what the `!` form changes, and the caller uses what is
+# returned. A system that is a mutable object implements the `!` forms: these generic methods call them and return the
+# same objects, so every such system meets the `!!` forms with no method of its own. A system that is an immutable value
+# (the static Hessian system), whose vectors are values too, implements the `!!` forms only, and returns new values.
 zero!!(ls::AbstractLinearSystem) = (zero!(ls); ls)
-dampen!!(ls::AbstractLinearSystem, lambda::Real) = (dampen!(ls, lambda); ls)
-dampen!!(ls::AbstractLinearSystem, lambda::Real, scaling) = (dampen!(ls, lambda, scaling); ls)
-solve!!(ls::AbstractLinearSystem, linsolver) = (status = solve!(ls, linsolver); (ls, status))
-solve!!(ls::AbstractLinearSystem) = solve!!(ls, static(:auto))
+@inline solve!!(x, ls::AbstractLinearSystem, b, linsolver::StaticSymbol, lambda::Float64, scaling) = (status = solve!(x, ls, b, linsolver, lambda, scaling); (x, status))
 getdiag!!(d, ls::AbstractLinearSystem) = (getdiag!(d, ls); d)
-# Writes `x` into the system's solution (a step the caller formed, or the solution negated): in place, unless `x` is the
-# system's own storage already
-setx!!(ls::AbstractLinearSystem, x) = (x === getx(ls) || copyto!(getx(ls), x); ls)
 
-# Filling: in place, through the storage `getA` and `getb` (and `getJ`, `getr`), or by value, by `setsystem`. Which one
+# The solves' shorter forms: `:auto` without a solver, undamped without a damping. An implementation's method takes all of
+# them, `solve!(x, ls, b, linsolver::StaticSymbol, lambda::Float64, scaling)`, with `scaling` a vector or `nothing`.
+for f in (:solve!, :solve!!)
+    @eval begin
+        @inline $f(x, ls::AbstractLinearSystem, b) = $f(x, ls, b, static(:auto), 0.0, nothing)
+        @inline $f(x, ls::AbstractLinearSystem, b, linsolver) = $f(x, ls, b, static(linsolver), 0.0, nothing)
+        @inline $f(x, ls::AbstractLinearSystem, b, linsolver, lambda::Real) = $f(x, ls, b, static(linsolver), Float64(lambda), nothing)
+        @inline $f(x, ls::AbstractLinearSystem, b, linsolver::Symbol, lambda::Real, scaling) = $f(x, ls, b, static(linsolver), Float64(lambda), scaling)
+        @inline $f(x, ls::AbstractLinearSystem, b, linsolver::StaticSymbol, lambda::Union{Integer, Float32}, scaling) = $f(x, ls, b, linsolver, Float64(lambda), scaling)
+    end
+end
+
+# The vectors a solve is handed, checked before they are indexed without bounds checks
+@inline function checkvectors(x, ls, b, scaling)
+    n = size(getA(ls), 1)
+    (length(x) == n && length(b) == n && (isnothing(scaling) || length(scaling) == n)) || wronglength(x, n, b, scaling)
+    return nothing
+end
+@noinline wronglength(x, n, b, scaling) = throw(DimensionMismatch("The system has $n variables, but x has length $(length(x)), b length $(length(b))" *
+    (isnothing(scaling) ? "." : " and the damping's scaling length $(length(scaling)).")))
+
+# The system with the factor of its undamped `A` ready, for a caller about to solve one `A` undamped with several `b`. A
+# mutable system keeps its factor (or none) by itself, from the first undamped solve.
+@inline factorize!!(ls::AbstractLinearSystem, ::StaticSymbol) = ls
+@inline factorize!!(ls::AbstractLinearSystem, linsolver::Symbol) = factorize!!(ls, static(linsolver))
+@inline factorize!!(ls::AbstractLinearSystem) = factorize!!(ls, static(:auto))
+
+# Filling: in place, through the storage `getA` (and `getJ`, `getr`), or by value, by `sethessian`. Which one
 # a system takes is a property of its type (rules.md 4, 5).
 fillsbyvalue(::AbstractLinearSystem) = False()
 fillsbyvalue(::StaticLinearSystem) = True()
 
 # The static system's `!!` forms
-zero!!(ls::StaticLinearSystem{N, T, L, F}) where {N, T, L, F} =
-    StaticLinearSystem{N, T, L, F}(SHermitianCompact{N, T, L}(zero(SVector{L, T})), zero(SVector{N, Float64}), ls.x, ls.lambda, ls.scaling, ls.scaled, dropfactor(ls.factor))
-dampen!!(ls::StaticLinearSystem{N, T, L, F}, lambda::Real) where {N, T, L, F} =
-    StaticLinearSystem{N, T, L, F}(ls.A, ls.b, ls.x, Float64(lambda), ls.scaling, false, ls.factor)
-dampen!!(ls::StaticLinearSystem, lambda::Real, ::Nothing) = dampen!!(ls, lambda)
-dampen!!(ls::StaticLinearSystem{N, T, L, F}, lambda::Real, scaling) where {N, T, L, F} =
-    StaticLinearSystem{N, T, L, F}(ls.A, ls.b, ls.x, Float64(lambda), SVector{N, Float64}(scaling), true, ls.factor)
+zero!!(::StaticLinearSystem{N, T}) where {N, T} = StaticLinearSystem{N, T}()
 getdiag!!(d, ls::StaticLinearSystem{N}) where N = SVector{N, Float64}(ntuple(i -> @inbounds(Float64(ls.A[i, i])), Val(N)))
-setx!!(ls::StaticLinearSystem{N, T, L, F}, x) where {N, T, L, F} = StaticLinearSystem{N, T, L, F}(ls.A, ls.b, SVector{N, Float64}(x), ls.lambda, ls.scaling, ls.scaled, ls.factor)
 
 # The lower triangle of `H` (column-major, as `SHermitianCompact` stores it), in `T`: each entry rounded once, as a
 # store into the system's storage rounds it
@@ -347,24 +328,17 @@ setx!!(ls::StaticLinearSystem{N, T, L, F}, x) where {N, T, L, F} = StaticLinearS
 end
 @inline statichessian(H::SHermitianCompact{N, T, L}, ::Type{SHermitianCompact{N, T, L}}) where {N, T, L} = H
 @inline statichessian(H::AbstractMatrix, ::Type{SHermitianCompact{N, T, L}}) where {N, T, L} = SHermitianCompact{N, T, L}(lowertriangle(H, Val(N), T))
-@inline setsystem(ls::StaticLinearSystem{N, T, L, F}, g, H) where {N, T, L, F} =
-    StaticLinearSystem{N, T, L, F}(statichessian(H, SHermitianCompact{N, T, L}), SVector{N, Float64}(g), ls.x, ls.lambda, ls.scaling, ls.scaled, dropfactor(ls.factor))
-# A new gradient for the same Hessian: `A`, its factor if one is kept, and the damping as they are
-@inline setgradient(ls::StaticLinearSystem{N, T, L, F}, g) where {N, T, L, F} =
-    StaticLinearSystem{N, T, L, F}(ls.A, SVector{N, Float64}(g), ls.x, ls.lambda, ls.scaling, ls.scaled, ls.factor)
+@inline sethessian(::StaticLinearSystem{N, T, L}, H) where {N, T, L} =
+    StaticLinearSystem{N, T, L, Nothing}(statichessian(H, SHermitianCompact{N, T, L}), nothing)
 
-# Copy structure for trial relinearization (LevMarDataTrial)
-# The static system's copy is a value with `A` and `b` zero, and `x` and the damping of the original. A copy has no factor
-copy_structure(ls::StaticLinearSystem{N, T, L, F}) where {N, T, L, F} =
-    StaticLinearSystem{N, T, L, F}(SHermitianCompact{N, T, L}(zero(SVector{L, T})), zero(SVector{N, Float64}), ls.x, ls.lambda, ls.scaling, ls.scaled, dropfactor(ls.factor))
+# Copy structure for trial relinearization (LevMarDataTrial). A copy has no factor
+copy_structure(::StaticLinearSystem{N, T}) where {N, T} = StaticLinearSystem{N, T}()
 # (nor, for a dense or sparse system, a place for one)
-copy_structure(ls::DenseLinearSystem{T, W}) where {T, W} = DenseLinearSystem{T, W, Nothing}(Matrix{T}(undef, size(ls.A)), Vector{Float64}(undef, length(ls.b)), ls.x, Matrix{T}(undef, size(ls.A)), Vector{T}(undef, length(ls.b)), Vector{Float64}(undef, length(ls.b)), ls.condition, ls.solver_ws, ls.lambda, ls.scaling, false, nothing)
+copy_structure(ls::DenseLinearSystem{T, W}) where {T, W} = DenseLinearSystem{T, W, Nothing}(Matrix{T}(undef, size(ls.A)), Matrix{T}(undef, size(ls.A)), similar(ls.rhs), similar(ls.cs), ls.condition, ls.solver_ws, false, nothing)
 # The copy shares the solve's scratch (`Aw`, `rhs`, `sol`): each solve writes it in full before reading it; the
 # conditioning scale is per fill, so the copy has its own
 copy_structure(ls::SparseLinearSystem{T, Ti, SWS}) where {T, Ti, SWS} = SparseLinearSystem{T, Ti, SWS, Nothing}(
     SparseMatrixCSC(ls.A.m, ls.A.n, ls.A.colptr, ls.A.rowval, Vector{T}(undef, length(ls.A.nzval))),
-    Vector{Float64}(undef, length(ls.b)),
-    ls.x,
     ls.diag_inds,
     ls.solver_ws,
     copy(ls.diag_cache),
@@ -373,17 +347,9 @@ copy_structure(ls::SparseLinearSystem{T, Ti, SWS}) where {T, Ti, SWS} = SparseLi
     ls.sol,
     similar(ls.cs),
     ls.condition,
-    ls.lambda,
-    ls.scaling,
     false,
     nothing
 )
-
-# A system and its sharex form share A, so they share the fill, its conditioning scale and its kept factor
-# A value cannot share storage: the static system's `sharex` is a copy holding `from`'s `x`
-sharex(ls::StaticLinearSystem{N, T, L, F}, from) where {N, T, L, F} = StaticLinearSystem{N, T, L, F}(ls.A, ls.b, getx(from), ls.lambda, ls.scaling, ls.scaled, ls.factor)
-sharex(ls::DenseLinearSystem{T, W, F}, from) where {T, W, F} = ls.x === from.x ? ls : DenseLinearSystem{T, W, F}(ls.A, ls.b, from.x, ls.A_scratch, ls.rhs, ls.cs, ls.condition, ls.solver_ws, ls.lambda, ls.scaling, ls.scalevalid, ls.factor)
-sharex(ls::SparseLinearSystem{T, Ti, SWS, F}, from) where {T, Ti, SWS, F} = ls.x === from.x ? ls : SparseLinearSystem{T, Ti, SWS, F}(ls.A, ls.b, from.x, ls.diag_inds, ls.solver_ws, ls.diag_cache, ls.Aw, ls.rhs, ls.sol, ls.cs, ls.condition, ls.lambda, ls.scaling, ls.scalevalid, ls.factor)
 
 # Diagonal operations for damping
 function uniformscaling!(A::AbstractMatrix, k)
@@ -465,6 +431,6 @@ dampingfloor(ls) = Float64(eps(systemeltype(ls)))
 
 # Change in the undamped quadratic model, 0.5 dx'H dx + g'dx, for a step dx (negative for a
 # descent step)
-function quadratic_model_change(ls::AbstractLinearSystem, dx)
-    return 0.5 * quadform(getA(ls), dx) + fast_dot(getb(ls), dx)
+function quadratic_model_change(ls::AbstractLinearSystem, b, dx)
+    return 0.5 * quadform(getA(ls), dx) + fast_dot(b, dx)
 end

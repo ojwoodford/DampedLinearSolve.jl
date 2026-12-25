@@ -1,7 +1,8 @@
 using DampedLinearSolve, LinearAlgebra, SparseArrays, Static, Random, Test
-using DampedLinearSolve: dampen!, zero!, copy_structure, sharex, Success, NotPositiveDefinite, Indefinite, check_linear_system
+using DampedLinearSolve: zero!, copy_structure, Success, NotPositiveDefinite, Indefinite, check_linear_system
 const DLS = DampedLinearSolve
-using DampedLinearSolve: getA, getb, getx, solve!   # explicit: Krylov, loaded by other test files, also exports solve!
+include("problem.jl")
+using DampedLinearSolve: getA, solve!   # explicit: Krylov, loaded by other test files, also exports solve!
 
 # The normal equations of the dense Jacobian system (`:cholesky`, `:ldl`; jacobiannormalsystem.jl). The
 # helpers `jacobian_system`'s counterpart, `reference_solve`, `conditioned_jacobian`, `allocations` and
@@ -9,9 +10,9 @@ using DampedLinearSolve: getA, getb, getx, solve!   # explicit: Krylov, loaded b
 
 # A dense Jacobian system built for `linsolver`, holding J and r, with b = Jᵀr, ready to solve
 function normal_system(J, r, linsolver)
-    ls = makejacobiansystem(copy(J), size(J, 2), linsolver)
+    ls = jacobianproblem(copy(J), size(J, 2), linsolver)
     getA(ls).r .= r
-    mul!(getb(ls), J', r)
+    mul!(ls.b, J', r)
     DLS.markstale!(getA(ls))
     return ls
 end
@@ -21,10 +22,10 @@ end
 syrk_upper(J) = LinearAlgebra.BLAS.syrk!('U', 'T', 1.0, J, 0.0, zeros(size(J, 2), size(J, 2)))
 
 # Measured in functions: at testset top level Julia 1.10 boxes the captured variables
-normal_damped(ls, s) = (dampen!(ls, 0.7); solve!(ls, s))
-normal_scaled(ls, s, sc) = (dampen!(ls, 0.7, sc); solve!(ls, s))
-normal_undamped(ls, s) = (dampen!(ls, 0.0); solve!(ls, s))
-normal_relinearize(ls, s, w, x) = (zero!(ls); w(getb(ls), getA(ls), x); dampen!(ls, 0.2); solve!(ls, s))
+normal_damped(ls, s) = (damp!(ls, 0.7); solve!(ls, s))
+normal_scaled(ls, s, sc) = (damp!(ls, 0.7, sc); solve!(ls, s))
+normal_undamped(ls, s) = (damp!(ls, 0.0); solve!(ls, s))
+normal_relinearize(ls, s, w, x) = (zero!(ls); w(ls.b, getA(ls), x); damp!(ls, 0.2); solve!(ls, s))
 nfactor(ls) = getA(ls).ws.nfactor
 normal_mismatch_message(ls, s) = try solve!(ls, s); "" catch e; e isa ArgumentError ? e.msg : "" end
 
@@ -62,13 +63,13 @@ normal_mismatch_message(ls, s) = try solve!(ls, s); "" catch e; e isa ArgumentEr
         ls = normal_system(J, r, s)
         qrs = normal_system(J, r, :qr)
         for (λ, d) in ((0.0, nothing), (1e-3, nothing), (0.5, nothing), (1e-3, sc), (2.0, sc))
-            isnothing(d) ? (dampen!(ls, λ); dampen!(qrs, λ)) : (dampen!(ls, λ, d); dampen!(qrs, λ, d))
+            isnothing(d) ? (damp!(ls, λ); damp!(qrs, λ)) : (damp!(ls, λ, d); damp!(qrs, λ, d))
             @test solve!(ls, s) == Success
             @test solve!(qrs, :qr) == Success
-            @test getx(ls) ≈ getx(qrs) rtol = 1e-8
-            @test getx(ls) ≈ reference_solve(J, r, λ, d) rtol = 1e-8
+            @test ls.x ≈ qrs.x rtol = 1e-8
+            @test ls.x ≈ reference_solve(J, r, λ, d) rtol = 1e-8
             # J, r and b are left as filled
-            @test getA(ls).J == J && getA(ls).r == r && getb(ls) == J' * r
+            @test getA(ls).J == J && getA(ls).r == r && ls.b == J' * r
         end
     end
 
@@ -78,20 +79,20 @@ normal_mismatch_message(ls, s) = try solve!(ls, s); "" catch e; e isa ArgumentEr
         ls = normal_system(J, r, s)
         @test nfactor(ls) == 0
         for λ in (0.0, 1e-6, 0.1, 10.0)
-            dampen!(ls, λ)
+            damp!(ls, λ)
             @test solve!(ls, s) == Success
         end
-        dampen!(ls, 0.1, fill(2.0, 5))
+        damp!(ls, 0.1, fill(2.0, 5))
         @test solve!(ls, s) == Success
         @test nfactor(ls) == 1
         # zero! and the linearization wrapper (markstale!) each invalidate the product
         J2 = 2 .* J
         zero!(ls)
-        JacobianFill((r_, J_, x) -> (r_ .= r; J_ .= J2; 0.0))(getb(ls), getA(ls), nothing)
-        dampen!(ls, 0.1)
+        JacobianFill((r_, J_, x) -> (r_ .= r; J_ .= J2; 0.0))(ls.b, getA(ls), nothing)
+        damp!(ls, 0.1)
         @test solve!(ls, s) == Success && nfactor(ls) == 2
-        @test getx(ls) ≈ reference_solve(J2, r, 0.1) rtol = 1e-8
-        dampen!(ls, 1.0); solve!(ls, s)
+        @test ls.x ≈ reference_solve(J2, r, 0.1) rtol = 1e-8
+        damp!(ls, 1.0); solve!(ls, s)
         @test nfactor(ls) == 2
         DLS.markstale!(getA(ls))
         solve!(ls, s)
@@ -106,36 +107,32 @@ normal_mismatch_message(ls, s) = try solve!(ls, s); "" catch e; e isa ArgumentEr
         trial = copy_structure(ls)
         @test trial.solver_ws === ls.solver_ws && getA(trial).ws.scratch === getA(ls).ws.scratch
         @test getA(trial).ws.token != getA(ls).ws.token
-        getA(trial).J .= J2; getA(trial).r .= r2; mul!(getb(trial), J2', r2); DLS.markstale!(getA(trial))
+        getA(trial).J .= J2; getA(trial).r .= r2; mul!(trial.b, J2', r2); DLS.markstale!(getA(trial))
         for λ in (0.0, 0.3)
-            dampen!(ls, λ); dampen!(trial, λ)
-            @test solve!(ls, s) == Success && isapprox(getx(ls), reference_solve(J1, r1, λ); rtol = 1e-8)
-            x1 = copy(getx(ls))
-            @test solve!(trial, s) == Success && isapprox(getx(trial), reference_solve(J2, r2, λ); rtol = 1e-8)
-            @test solve!(ls, s) == Success && getx(ls) == x1
+            damp!(ls, λ); damp!(trial, λ)
+            @test solve!(ls, s) == Success && isapprox(ls.x, reference_solve(J1, r1, λ); rtol = 1e-8)
+            x1 = copy(ls.x)
+            @test solve!(trial, s) == Success && isapprox(trial.x, reference_solve(J2, r2, λ); rtol = 1e-8)
+            @test solve!(ls, s) == Success && ls.x == x1
         end
         @test nfactor(ls) == 3 && nfactor(trial) == 2    # each formed again after the other formed its own
-        # sharex keeps the workspace
-        other = makejacobiansystem(14, 4, s)
-        shared = sharex(other, ls)
-        @test getx(shared) === getx(ls) && shared.solver_ws === other.solver_ws
     end
 
     @testset "m < n: undamped NotPositiveDefinite without a product, damped Success, :$s" for s in (:cholesky, :ldl)
         rng = Random.Xoshiro(14)
         J, r = randn(rng, 3, 5), randn(rng, 3)
         ls = normal_system(J, r, s)
-        dampen!(ls, 0.0)
-        fill!(getx(ls), 7.0)
+        damp!(ls, 0.0)
+        fill!(ls.x, 7.0)
         @test solve!(ls, s) == NotPositiveDefinite
-        @test nfactor(ls) == 0 && getx(ls) == fill(7.0, 5)
+        @test nfactor(ls) == 0 && ls.x == fill(7.0, 5)
         for λ in (1e-4, 1.0)
-            dampen!(ls, λ)
+            damp!(ls, λ)
             @test solve!(ls, s) == Success
-            @test getx(ls) ≈ reference_solve(J, r, λ) rtol = 1e-8
+            @test ls.x ≈ reference_solve(J, r, λ) rtol = 1e-8
         end
         # undamped again, with the product current: still not solved
-        dampen!(ls, 0.0)
+        damp!(ls, 0.0)
         @test solve!(ls, s) == NotPositiveDefinite && nfactor(ls) == 1
     end
 
@@ -146,20 +143,20 @@ normal_mismatch_message(ls, s) = try solve!(ls, s); "" catch e; e isa ArgumentEr
             J[:, n] = J[:, 1]                       # a duplicated column
             r = randn(rng, m)
             ls = normal_system(J, r, s)
-            dampen!(ls, 0.0)
-            hs = makehessiansystem(syrk_upper(J), s)
+            damp!(ls, 0.0)
+            hs = hessianproblem(syrk_upper(J), s)
             hs.b .= J' * r
             @test solve!(ls, s) == solve!(hs, s)
-            dampen!(ls, 1e-6)
+            damp!(ls, 1e-6)
             @test solve!(ls, s) == Success
-            @test getx(ls) ≈ reference_solve(J, r, 1e-6) rtol = 1e-6
+            @test ls.x ≈ reference_solve(J, r, 1e-6) rtol = 1e-6
         end
         # an all-zero J (as after zero!): undamped, the factorization fails and x is not written
         ls = normal_system(zeros(4, 2), ones(4), s)
-        fill!(getx(ls), 5.0)
-        @test solve!(ls, s) == NotPositiveDefinite && getx(ls) == fill(5.0, 2)
-        dampen!(ls, 1.0)
-        @test solve!(ls, s) == Success && getx(ls) == zeros(2)
+        fill!(ls.x, 5.0)
+        @test solve!(ls, s) == NotPositiveDefinite && ls.x == fill(5.0, 2)
+        damp!(ls, 1.0)
+        @test solve!(ls, s) == Success && ls.x == zeros(2)
     end
 
     @testset "Non-finite J or r: NotPositiveDefinite, x NaN, nothing formed, :$s" for s in (:cholesky, :ldl)
@@ -168,17 +165,17 @@ normal_mismatch_message(ls, s) = try solve!(ls, s); "" catch e; e isa ArgumentEr
                              (J, setindex!(copy(r), NaN, 3)), (J, setindex!(copy(r), -Inf, 1)))
             ls = normal_system(Jbad, rbad, s)
             for λ in (0.0, 1.0, 0.0)            # the second and third solves read the recorded state
-                dampen!(ls, λ)
-                fill!(getx(ls), 1.0)
+                damp!(ls, λ)
+                fill!(ls.x, 1.0)
                 @test solve!(ls, s) == NotPositiveDefinite
-                @test all(isnan, getx(ls))
+                @test all(isnan, ls.x)
                 @test nfactor(ls) == 0
                 @test all(iszero, ls.solver_ws.hs.A)
             end
         end
         # with fewer residuals than variables too
         ls = normal_system(fill(NaN, 2, 3), ones(2), s)
-        @test solve!(ls, s) == NotPositiveDefinite && all(isnan, getx(ls)) && nfactor(ls) == 0
+        @test solve!(ls, s) == NotPositiveDefinite && all(isnan, ls.x) && nfactor(ls) == 0
     end
 
     @testset ":ldl on a full-rank J is Success, never Indefinite" begin
@@ -187,7 +184,7 @@ normal_mismatch_message(ls, s) = try solve!(ls, s); "" catch e; e isa ArgumentEr
             r = randn(Random.Xoshiro(seed), 20)
             ls = normal_system(J, r, :ldl)
             for λ in (0.0, 1e-8, 1.0)
-                dampen!(ls, λ)
+                damp!(ls, λ)
                 @test solve!(ls, :ldl) == Success
             end
         end

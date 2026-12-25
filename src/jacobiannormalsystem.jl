@@ -45,7 +45,8 @@ function form_normal!(ls::NormalJacobianSystem)
     return nothing
 end
 
-function normal_solve!(ls::NormalJacobianSystem, s::StaticSymbol)
+function normal_solve!(x, ls::NormalJacobianSystem, b, s::StaticSymbol, lambda::Float64, scaling)
+    checkvectors(x, ls, b, scaling)
     A = ls.A
     ws = A.ws
     m, n = size(A.J)
@@ -53,24 +54,19 @@ function normal_solve!(ls::NormalJacobianSystem, s::StaticSymbol)
     nonfinite = current ? ws.nonfinite : !(all(isfinite, A.J) && all(isfinite, A.r))
     if nonfinite
         current || form_normal!(ls)   # records the non-finite linearization; forms nothing
-        fill!(ls.x, NaN)
+        fill!(x, NaN)
         return NotPositiveDefinite
     end
     # Fewer residuals than variables, undamped: JᵀJ is singular. Reported without factorizing, as
     # QR and LSMR report it.
-    !(ls.lambda > 0) && m < n && return NotPositiveDefinite
+    !(lambda > 0) && m < n && return NotPositiveDefinite
     current || form_normal!(ls)
     hs = ls.solver_ws.hs
-    copyto!(hs.b, ls.b)
-    hs.lambda = ls.lambda
-    hs.scaling = ls.scaling
-    status = solve!(hs, s)
-    status == NotPositiveDefinite || copyto!(ls.x, hs.x)   # an Indefinite solve has solved, too
-    return status
+    return solve!(x, hs, b, s, lambda, scaling)
 end
 
-solve!(ls::DenseJacobianLinearSystem{<:JacobianNormalWorkspace{:cholesky}}, s::StaticSymbol{:cholesky}) = normal_solve!(ls, s)
-solve!(ls::DenseJacobianLinearSystem{<:JacobianNormalWorkspace{:ldl}}, s::StaticSymbol{:ldl}) = normal_solve!(ls, s)
+solve!(x, ls::DenseJacobianLinearSystem{<:JacobianNormalWorkspace{:cholesky}}, b, s::StaticSymbol{:cholesky}, lambda::Float64, scaling) = normal_solve!(x, ls, b, s, lambda, scaling)
+solve!(x, ls::DenseJacobianLinearSystem{<:JacobianNormalWorkspace{:ldl}}, b, s::StaticSymbol{:ldl}, lambda::Float64, scaling) = normal_solve!(x, ls, b, s, lambda, scaling)
 # A system built for another solver (QR, LSMR, or the other of the two) asked for one of these is a
 # solver mismatch, raised by the catch-all `solve!` of the dense Jacobian system (jacobiansystem.jl): a
 # method of its own here would add one to the methods a call with a solver known only at run time

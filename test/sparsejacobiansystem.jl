@@ -1,7 +1,8 @@
 using DampedLinearSolve, SparseArrays, LinearAlgebra, Static, Random, Test
-using DampedLinearSolve: dampen!, zero!, copy_structure, Success, NotPositiveDefinite, check_linear_system
-using DampedLinearSolve: getA, getb, getx, solve!   # explicit: Krylov, loaded by other test files, also exports solve!
+using DampedLinearSolve: zero!, copy_structure, Success, NotPositiveDefinite, check_linear_system
+using DampedLinearSolve: getA, solve!   # explicit: Krylov, loaded by other test files, also exports solve!
 const DLS = DampedLinearSolve
+include("problem.jl")
 
 # How an optimizer fills a Jacobian system: the linearization writes J and r, then b = Jᵀr is formed and
 # what was computed from the old J and r is invalidated
@@ -12,16 +13,16 @@ include("jacobianfill.jl")
 
 # Both systems set to J and r as a linearization leaves them (b = Jᵀr)
 function tp1_pair(J::SparseMatrixCSC, r)
-    ls, ld = DLS.SparseJacobianLinearSystem(copy(J)), DLS.DenseJacobianLinearSystem(Matrix(J))
+    ls, ld = Problem(DLS.SparseJacobianLinearSystem(copy(J))), Problem(DLS.DenseJacobianLinearSystem(Matrix(J)))
     for s in (ls, ld)
         zero!(s)
         getA(s).r .= r
-        DLS.jtr!(getb(s), getA(s).J, getA(s).r)
+        DLS.jtr!(s.b, getA(s).J, getA(s).r)
     end
     return ls, ld
 end
 
-tp1_solve!(ls, lambda, scaling) = (dampen!(ls, lambda, scaling); solve!(ls, static(:qr)))
+tp1_solve!(ls, lambda, scaling) = (damp!(ls, lambda, scaling); solve!(ls, static(:qr)))
 tp1_allocations(ls, lambda) = (tp1_solve!(ls, lambda, nothing); Base.@allocations tp1_solve!(ls, lambda, nothing))
 tp1_bytes(f::F, args::Vararg{Any, N}) where {F, N} = (f(args...); @allocated f(args...))
 
@@ -57,7 +58,7 @@ end
         rng = Xoshiro(m + 10n)
         J = sprandn(rng, m, n, 0.4) + sparse(1:min(m, n), 1:min(m, n), 1.0, m, n)
         ls, ld = tp1_pair(J, randn(rng, m))
-        @test getb(ls) ≈ getb(ld) rtol = 1e-14
+        @test ls.b ≈ ld.b rtol = 1e-14
         v = randn(rng, n)
         @test DLS.quadform(getA(ls), v) ≈ DLS.quadform(getA(ld), v) rtol = 1e-14
         @test DLS.max_diag(getA(ls)) == DLS.max_diag(getA(ld))
@@ -66,7 +67,7 @@ end
             @test a == b
             # undamped and wide: rank deficient, as for the dense system
             @test a == (m < n && lambda == 0 ? NotPositiveDefinite : Success)
-            a == Success && @test getx(ls) ≈ getx(ld) rtol = 1e-12
+            a == Success && @test ls.x ≈ ld.x rtol = 1e-12
         end
     end
 
@@ -77,7 +78,7 @@ end
         ls, ld = tp1_pair(J, randn(rng, 20))
         @test tp1_solve!(ls, 0.0, nothing) == NotPositiveDefinite == tp1_solve!(ld, 0.0, nothing)
         @test tp1_solve!(ls, 0.1, nothing) == Success == tp1_solve!(ld, 0.1, nothing)
-        @test getx(ls) ≈ getx(ld) rtol = 1e-10
+        @test ls.x ≈ ld.x rtol = 1e-10
         # a structurally empty column
         Jz = sparse([1, 2, 3], [1, 1, 3], [1.0, 2.0, 3.0], 5, 3)
         lz, _ = tp1_pair(Jz, ones(5))
@@ -87,7 +88,7 @@ end
         for (Jbad, rbad) in ((sparse([1.0 NaN; 0.0 1.0; 1.0 1.0]), ones(3)), (sparse([1.0 0.0; 0.0 1.0; 1.0 1.0]), [1.0, Inf, 0.0]))
             lb, _ = tp1_pair(Jbad, rbad)
             @test tp1_solve!(lb, 1.0, nothing) == NotPositiveDefinite
-            @test all(isnan, getx(lb))
+            @test all(isnan, lb.x)
         end
         @test_throws ArgumentError solve!(ls, static(:cholesky))
     end
@@ -105,7 +106,7 @@ end
         # everything on this side of SPQR allocates nothing
         v = ones(6)
         @test tp1_bytes(DLS.quadform, getA(ls), v) == 0
-        @test tp1_bytes(DLS.jtr!, getb(ls), getA(ls).J, getA(ls).r) == 0
+        @test tp1_bytes(DLS.jtr!, ls.b, getA(ls).J, getA(ls).r) == 0
         @test tp1_bytes(DLS.max_diag, getA(ls)) == 0
         @test tp1_bytes(JacobianFill(tp1_resjac!), zeros(2), getA(DLS.SparseJacobianLinearSystem(sparse(ones(20, 2)))), [1.0, 0.0]) == 0
     end
