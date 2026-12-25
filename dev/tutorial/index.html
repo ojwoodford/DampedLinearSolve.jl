@@ -3,52 +3,52 @@
 
 julia&gt; ls = makehessiansystem(copy(H), :ldl);    # Bunch–Kaufman workspace preallocated
 
-julia&gt; getA(ls) .= H; getb(ls) .= g;
+julia&gt; x = zerovector(ls);
 
-julia&gt; dampen!(ls, 0.1); solve!(ls, :ldl)
+julia&gt; solve!(x, ls, g, :ldl, 0.1)
 Success::SolveStatus = 0
 
-julia&gt; getx(ls) ≈ (H + 0.1I) \ g                # the damped Newton step is -getx(ls)
+julia&gt; x ≈ (H + 0.1I) \ g                        # the damped Newton step is -x
 true
 
-julia&gt; quadratic_model_change(ls, -getx(ls)) &lt; 0  # a descent step
-true</code></pre><p>An indefinite matrix is reported, not hidden:</p><pre><code class="language-julia-repl hljs">julia&gt; getA(ls)[1, 1] = -4.0; dampen!(ls, 0.0); solve!(ls, :ldl)
+julia&gt; quadratic_model_change(ls, g, -x) &lt; 0     # a descent step
+true</code></pre><p>An indefinite matrix is reported, not hidden:</p><pre><code class="language-julia-repl hljs">julia&gt; getA(ls)[1, 1] = -4.0; solve!(x, ls, g, :ldl)
 Indefinite::SolveStatus = 2
 
-julia&gt; solve!(makehessiansystem(copy(getA(ls)), :cholesky), :cholesky)
+julia&gt; solve!(x, makehessiansystem(copy(getA(ls)), :cholesky), g, :cholesky)
 NotPositiveDefinite::SolveStatus = 1</code></pre><h2 id="A-sparse-Hessian"><a class="docs-heading-anchor" href="#A-sparse-Hessian">A sparse Hessian</a><a id="A-sparse-Hessian-1"></a><a class="docs-heading-anchor-permalink" href="#A-sparse-Hessian" title="Permalink"></a></h2><p>The sparse system writes into the prototype&#39;s storage; its symbolic analysis is done once, when the system is built.</p><pre><code class="language-julia-repl hljs">julia&gt; H = spdiagm(-1 =&gt; fill(-1.0, 4), 0 =&gt; fill(2.5, 5), 1 =&gt; fill(-1.0, 4));
 
-julia&gt; ls = makehessiansystem(copy(H), :auto); getb(ls) .= ones(5);
+julia&gt; ls = makehessiansystem(copy(H), :auto); x = zerovector(ls);
 
-julia&gt; dampen!(ls, 1e-3); solve!(ls, :auto)
+julia&gt; solve!(x, ls, ones(5), :auto, 1e-3)
 Success::SolveStatus = 0
 
-julia&gt; getx(ls) ≈ (Matrix(H) + 1e-3I) \ ones(5)
+julia&gt; x ≈ (Matrix(H) + 1e-3I) \ ones(5)
 true
 
 julia&gt; max_diag(ls)
-2.5</code></pre><h2 id="A-Jacobian-system"><a class="docs-heading-anchor" href="#A-Jacobian-system">A Jacobian system</a><a id="A-Jacobian-system-1"></a><a class="docs-heading-anchor-permalink" href="#A-Jacobian-system" title="Permalink"></a></h2><p>A Jacobian system holds <code>J</code> and <code>r</code>; the caller writes them, forms <code>b = Jᵀr</code> with <a href="../api/#DampedLinearSolve.gradient!"><code>gradient!</code></a>, and marks the old factorization stale with <a href="../api/#DampedLinearSolve.markstale!"><code>markstale!</code></a>.</p><pre><code class="language-julia-repl hljs">julia&gt; J = [1.0 0.0; 1.0 1.0; 1.0 2.0; 1.0 3.0]; r = [1.0, 2.0, 2.0, 4.0];
+2.5</code></pre><h2 id="A-Jacobian-system"><a class="docs-heading-anchor" href="#A-Jacobian-system">A Jacobian system</a><a id="A-Jacobian-system-1"></a><a class="docs-heading-anchor-permalink" href="#A-Jacobian-system" title="Permalink"></a></h2><p>A Jacobian system holds <code>J</code> and <code>r</code>; the caller writes them, forms the <code>b = Jᵀr</code> to solve for with <a href="../api/#DampedLinearSolve.gradient!"><code>gradient!</code></a>, and marks the old factorization stale with <a href="../api/#DampedLinearSolve.markstale!"><code>markstale!</code></a>.</p><pre><code class="language-julia-repl hljs">julia&gt; J = [1.0 0.0; 1.0 1.0; 1.0 2.0; 1.0 3.0]; r = [1.0, 2.0, 2.0, 4.0];
 
-julia&gt; ls = makejacobiansystem(4, 2, :auto); A = getA(ls);
+julia&gt; ls = makejacobiansystem(4, 2, :auto); A = getA(ls); b = zerovector(ls); x = zerovector(ls);
 
-julia&gt; getJ(A) .= J; getr(A) .= r; gradient!(getb(ls), A); markstale!(A);
+julia&gt; getJ(A) .= J; getr(A) .= r; gradient!(b, A); markstale!(A);
 
-julia&gt; getb(ls) ≈ J&#39; * r
+julia&gt; b ≈ J&#39; * r
 true
 
-julia&gt; dampen!(ls, 0.0); solve!(ls, :auto)
+julia&gt; solve!(x, ls, b, :auto)
 Success::SolveStatus = 0
 
-julia&gt; getx(ls) ≈ J \ r                          # the least-squares solution
+julia&gt; x ≈ J \ r                                 # the least-squares solution
 true
 
-julia&gt; dampen!(ls, 0.5); solve!(ls, :auto); getx(ls) ≈ (J&#39; * J + 0.5I) \ (J&#39; * r)
-true</code></pre><p>The factorization of <code>J</code> is kept between the two solves: a new damping refactors only an <code>n × n</code> block. A spare system for a trial point comes from <a href="../api/#DampedLinearSolve.copy_structure"><code>copy_structure</code></a>.</p><p>The same system built for <code>:cholesky</code> solves the normal equations instead: it forms <code>JᵀJ</code> once per linearization and factors <code>JᵀJ + λI</code> for each damping. That is cheaper than QR when <code>m</code> is well above <code>n</code>, and squares the condition number of <code>J</code>, so it suits a well-conditioned <code>J</code>.</p><pre><code class="language-julia-repl hljs">julia&gt; ne = makejacobiansystem(4, 2, :cholesky); B = getA(ne);
+julia&gt; solve!(x, ls, b, :auto, 0.5); x ≈ (J&#39; * J + 0.5I) \ (J&#39; * r)
+true</code></pre><p>The factorization of <code>J</code> is kept between the two solves: a new damping refactors only an <code>n × n</code> block. A spare system for a trial point comes from <a href="../api/#DampedLinearSolve.copy_structure"><code>copy_structure</code></a>.</p><p>The same system built for <code>:cholesky</code> solves the normal equations instead: it forms <code>JᵀJ</code> once per linearization and factors <code>JᵀJ + λI</code> for each damping. That is cheaper than QR when <code>m</code> is well above <code>n</code>, and squares the condition number of <code>J</code>, so it suits a well-conditioned <code>J</code>.</p><pre><code class="language-julia-repl hljs">julia&gt; ne = makejacobiansystem(4, 2, :cholesky); B = getA(ne); y = zerovector(ne);
 
-julia&gt; getJ(B) .= J; getr(B) .= r; gradient!(getb(ne), B); markstale!(B);
+julia&gt; getJ(B) .= J; getr(B) .= r; gradient!(b, B); markstale!(B);
 
-julia&gt; dampen!(ne, 0.5); solve!(ne, :cholesky)
+julia&gt; solve!(y, ne, b, :cholesky, 0.5)
 Success::SolveStatus = 0
 
-julia&gt; getx(ne) ≈ getx(ls)                       # the damped solution of the QR-built system
-true</code></pre></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../damping/">« Damping</a><a class="docs-footer-nextpage" href="../implementing/">Implementing the contract »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Sunday 20 December 2026 12:23">Sunday 20 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+julia&gt; y ≈ x                                     # the damped solution of the QR-built system
+true</code></pre></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../damping/">« Damping</a><a class="docs-footer-nextpage" href="../implementing/">Implementing the contract »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Friday 25 December 2026 16:30">Friday 25 December 2026</span>. Using Julia version 1.13.5.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
