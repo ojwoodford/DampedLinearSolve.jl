@@ -67,3 +67,7 @@ What this package does not do, and LinearSolve.jl does: unsymmetric systems (LU,
 others), the wider catalogue of dense and sparse direct solvers (UMFPACK, KLU, MUMPS, HSL and more)
 and iterative ones, GPU arrays (CUDA, AMDGPU and Metal), and a general `A u = b` interface for any
 caller. The two are complementary: this package is the narrow layer an optimizer's step needs.
+
+## Use of AI
+
+Much of this package's code and documentation was written with Claude Code, and reviewed by the maintainer.
