@@ -255,7 +255,8 @@ zerovector(::StaticLinearSystem{N}) where N = zero(SVector{N, Float64})
 # Whether every stored value of the system's matrix is finite. An optimizer asks after a failed solve:
 # damping cannot repair a non-finite matrix, so they stop retrying (each system type has a method).
 isfinitesystem(ls::DenseLinearSystem) = all(isfinite, ls.A)
-isfinitesystem(ls::StaticLinearSystem) = all(isfinite, ls.A.lowertriangle)
+# By constant indices, as `quadform` reads a static system (utils.jl)
+@inline isfinitesystem(ls::StaticLinearSystem{N, T, L}) where {N, T, L} = foldl(&, ntuple(i -> isfinite(@inbounds(ls.A.lowertriangle[i])), Val(L)))
 isfinitesystem(ls::SparseLinearSystem) = all(isfinite, nonzeros(ls.A))
 
 
@@ -390,6 +391,7 @@ function max_diag(ls::SparseLinearSystem)
     return m
 end
 max_diag(ls) = max_diag(getA(ls))
+@inline max_diag(ls::StaticLinearSystem{N}) where N = foldl(max, ntuple(i -> @inbounds(Float64(abs(ls.A[i, i]))), Val(N)); init = 0.0)   # by constant indices, as `quadform` (utils.jl)
 
 function damp_marquardt!(A::AbstractMatrix, scaling, dlambda)
     LinearAlgebra.checksquare(A)

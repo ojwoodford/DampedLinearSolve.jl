@@ -41,6 +41,11 @@ end
     return total
 end
 
+# A static system's matrix, expanded first. The loops above index with run-time indices: applied to the system's own value
+# (as a function that indexes it so, or takes it by reference, is), they make the compiler hold the matrix in memory, and
+# copy it whole wherever an optimizer's loop passes it on. Here they index a temporary
+@inline quadform(A::SHermitianCompact{N}, b::StaticArray) where N = quadform(SMatrix{N, N}(A), b)
+
 function quadform(A::SparseMatrixCSC, b::Vector)
     total = zero(eltype(b))
     for i in eachindex(b)
