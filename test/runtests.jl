@@ -8,6 +8,7 @@ using Test
     include("aqua.jl")
     include("utils.jl")
     include("linearsolve.jl")
+    include("ordering.jl")
     include("precision.jl")
     include("conditioning.jl")
     include("conformance.jl")

@@ -34,7 +34,8 @@ For a system type `MySystem`:
 
 A system that reduces itself to a standard matrix (eliminating some variables, say) can hold a
 DampedLinearSolve system of that matrix's type, fill it, solve it with [`solve!`](@ref) and a right-hand side of its
-own, and back-substitute, so that it inherits the standard solvers rather than writing its own.
+own, and back-substitute, so that it inherits the standard solvers rather than writing its own. One that keeps a sparse
+Cholesky factorization of its own can analyse it with [`analyzecholesky`](@ref).
 
 ## The conformance check
 
