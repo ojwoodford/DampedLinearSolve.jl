@@ -13,12 +13,13 @@ an implementation.
 module DampedLinearSolve
 
 using LinearAlgebra, SparseArrays, StaticArrays, Static, LDLFactorizations
+using SparseArrays: CHOLMOD
 
 # The public API: the linear-system contract, its constructors and its conformance check. Every
 # exported name is documented in the API reference, and nothing else is exported. The test suite
 # pins this list (test/publicapi.jl).
 export AbstractLinearSystem, SolveStatus, Success, NotPositiveDefinite, Indefinite
-export makehessiansystem, makejacobiansystem, structurekey
+export makehessiansystem, makejacobiansystem, structurekey, analyzecholesky
 export checkhessian, checkjacobian, check_jacobian_linsolver, jacobian_ncols, jacobian_nrows
 export checklinsolver, validatelinsolver
 export getA, zero!, getJ, getr, gradient!, markstale!, zerovector
@@ -39,6 +40,7 @@ include("conditioning.jl")
 
 # The contract, and the systems with a square Hessian: static, dense and sparse
 include("flag.jl")
+include("ordering.jl")
 include("linearsystem.jl")
 include("linearsolver.jl")
 

@@ -13,6 +13,7 @@ AbstractLinearSystem
 makehessiansystem
 makejacobiansystem
 structurekey
+analyzecholesky
 checkhessian
 checkjacobian
 check_jacobian_linsolver

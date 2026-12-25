@@ -40,6 +40,13 @@ than QR (about `2mn²`). Forming `JᵀJ` squares the condition number of `J`, so
 ill-conditioned `J` they lose accuracy that QR keeps; that is why `:auto` does not. A system built
 for them with a static `n` is the dense Jacobian system, never the static one.
 
+## The ordering of a sparse Cholesky factorization
+
+A sparse system built for `:cholesky` or `:auto` is given a fill-reducing ordering when it is analysed. The ordering is
+chosen from the sparsity pattern: AMD, or METIS's nested dissection where factorizing is expensive enough for the time METIS takes to be
+repaid and METIS leaves fewer operations. There is no option for it. A package with its own CHOLMOD factorization gets the same choice from
+[`analyzecholesky`](@ref).
+
 ## The static Jacobian system
 
 A Jacobian system with a static number of variables `n` (a `StaticInt`), a dense Jacobian and a QR

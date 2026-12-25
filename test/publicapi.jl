@@ -9,6 +9,7 @@ const PUBLIC_API = sort([
     :NotPositiveDefinite,
     :SolveStatus,
     :Success,
+    :analyzecholesky,
     :check_jacobian_linsolver,
     :check_linear_system,
     :checkhessian,

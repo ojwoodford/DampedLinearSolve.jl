@@ -152,6 +152,18 @@ method.
 structurekey
 
 """
+    analyzecholesky(A::SparseArrays.CHOLMOD.Sparse) -> SparseArrays.CHOLMOD.Factor
+
+The symbolic Cholesky analysis of the symmetric sparse `A` (`CHOLMOD.Sparse(Symmetric(S, :U))` of a `SparseMatrixCSC` `S`),
+with a fill-reducing ordering chosen for its pattern, as a sparse system built for `:cholesky` or `:auto` has. Pass the
+result to `cholesky!(factor, A)` for the numeric factorization, any number of times while the pattern stays the same.
+
+For a package that holds its own sparse factorization. Which ordering is chosen is not part of the contract, and may
+differ between patterns, and between versions for the same pattern; the type of the result does not depend on it.
+"""
+analyzecholesky
+
+"""
     checkhessian(H, n::Integer) -> nothing
 
 Throws, before anything is built, if `H` cannot be the Hessian prototype of a system of `n`

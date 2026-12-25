@@ -176,7 +176,7 @@ end
 makesparsews(A::SparseMatrixCSC{T}, ::StaticSymbol{:auto}) where T =
     offers_eltype(T, :sparse, static(:cholesky)) ? makesparsews(A, static(:cholesky)) : makesparsews(A, static(:ldl))
 makesparsews(A, ::StaticSymbol{:ldl}) = LDLFactorizations.ldl_analyze(A)
-makesparsews(A, ::StaticSymbol{:cholesky}) = SparseArrays.cholesky(Symmetric(A, :U); check=false)
+makesparsews(A, ::StaticSymbol{:cholesky}) = analyzecholesky(CHOLMOD.Sparse(Symmetric(A, :U)))   # no numeric factorization: each solve does its own
 makesparsews(A, ::StaticSymbol{:qr}) = nothing
 makesparsews(A, ::StaticSymbol{S}) where S = nothing
 makesparsews(A, s::Symbol) = makesparsews(A, static(s))
